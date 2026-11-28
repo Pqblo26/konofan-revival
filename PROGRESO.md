@@ -157,7 +157,6 @@ Fase 3–4 (redirigir el cliente y servidor mínimo). El 2026-11-12 quedó monta
 - Battle Arena EX: probada en el juego (combates y Skip). El bono de defensa pesa mucho en la puntuación; quizá convenga escalarlo con los supervivientes. Los retos de mazmorra (`DungeonChallenge`) se compran pero no se gastan (intentos ilimitados).
 - Endpoints todavía en stub (~100 avisos `encountered stub` en el código): sorteo de eventos, compras que fallan por el cliente, vincular cuenta, etc.
 - Transfer ID en stub. Room Invitation sale vacía (no hay más jugadores). 
-- Asistentes: fabricar (`assist_make_*`) y mejorar con materiales los asistentes de tipo 1 (Ruijerd, menas, pergaminos, monstruos), y el canje de Assist Medals. Hace falta el `dump.cs` del PC para saber los nombres de método y los campos.
 - Herramientas propias: **panel web** (Pablo lo quiere) para ver jugadores, tiradas y registros, y editar banners, probabilidades, eventos y personajes.
 
 ## Fallos encontrados jugando (2026-11-12)
@@ -194,3 +193,4 @@ Otros stubs vistos en el registro: misiones (`mission_home`; `mission_list` ya e
 2. Probar una tirada en un banner con probabilidades importadas y revisar el log `gacha draw`.
 3. ~~Pasar los banners de `gacha_info()` a la base de datos.~~ Hecho (#64, `gacha.banners`).
 4. Editor de banners y probabilidades.
+5. Asistentes: fabricar (`assist_make_*`) y mejorar con materiales los de tipo 1 (Ruijerd, menas, pergaminos, monstruos), y el canje de Assist Medals. Hace falta el `dump.cs` del PC para saber los nombres de método y los campos.
