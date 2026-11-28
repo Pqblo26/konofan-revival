@@ -64,6 +64,9 @@ pub(crate) enum Grant {
   /// Weapons and accessories, one row each in `user_items_equipment`, see
   /// [crate::user::grant::grant_equipment].
   Equipment,
+  /// Assists, see [crate::api::assist::grant_assist]: each copy raises the level (medals past
+  /// the maximum).
+  Assist,
   /// Other unique things: not supported yet, stay in the gift box.
   Unsupported,
 }
@@ -74,7 +77,8 @@ pub(crate) fn grant_kind(item_type: RemoteDataItemType) -> Grant {
     Money | RealMoney | RealMoneyFree | Stamina => Grant::Singleton,
     Member => Grant::Member,
     Weapon | Accessory => Grant::Equipment,
-    Character | SpecialSkill | MemberCostume | MemberBackground | Assist | Exp | Level | FameRank => Grant::Unsupported,
+    Assist => Grant::Assist,
+    Character | SpecialSkill | MemberCostume | MemberBackground | Exp | Level | FameRank => Grant::Unsupported,
     _ => Grant::Item,
   }
 }
@@ -327,6 +331,9 @@ pub async fn present_get(
       }
       Grant::Equipment => {
         remote.extend(crate::user::grant::grant_equipment(&transaction, session.user_id, item_type, item_id, item_num).await?);
+      }
+      Grant::Assist => {
+        remote.extend(crate::user::grant::grant_assist_copies(&transaction, session.user_id, item_id, item_num).await?);
       }
       Grant::Unsupported => {
         warn!(

@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use crate::user::grant::{grant_member, TUTORIAL_GACHA_MEMBERS};
 use std::sync::Arc;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::api::master_all::get_master_manager;
 use crate::api::{NotificationData, RemoteDataItemType};
@@ -473,6 +473,9 @@ async fn gacha_impl(
   payment: GachaPayment,
   amount: usize,
 ) -> impl IntoHandlerResponse {
+  if is_assist_gacha(gacha_id) {
+    return assist_gacha(state, session, gacha_id, amount).await;
+  }
   let mut client = state.get_database_client().await.unwrap();
   let button = gacha_button(gacha_id, amount, payment);
   if button.is_none() {
@@ -713,16 +716,244 @@ pub struct GachaRateAssist {
 
 impl CallCustom for GachaRateAssist {}
 
-pub async fn gacha_rate_assist(Params(params): Params<GachaRateAssistRequest>) -> impl IntoHandlerResponse {
-  warn!(?params, "encountered stub: gacha_rate_assist");
+/// Rates of an Assist Recruit, as for members: `gacha.rates` when it has rows for the banner,
+/// otherwise the assumed rates of [assist_fallback_pool].
+pub async fn gacha_rate_assist(
+  state: Arc<AppState>,
+  Params(params): Params<GachaRateAssistRequest>,
+) -> impl IntoHandlerResponse {
+  let client = state.get_database_client().await?;
+  let pool = assist_draw_pool(&client, params.gacha_id).await?;
+  let assists = crate::api::assist::assists();
+  let rarity = |id: i64| assists.get(&id).map(|assist| assist.rare).unwrap_or(0);
+  let to_rate = |probability: Decimal| (probability * Decimal::from(1000)).round().to_i32().unwrap_or(0);
+  let rate_row = |id: i64, probability: Decimal| GachaRateRate {
+    rarity: rarity(id),
+    // The client looks assists up by their level 1 assist_details id
+    member_id: crate::api::assist::details_id(id, 1),
+    rate: to_rate(probability),
+    is_rate_up: false,
+    is_details_visible: rarity(id) >= 4,
+    details_priority: 0,
+  };
+  let per_rarity = |rates: Vec<(i64, Decimal)>| {
+    rates
+      .into_iter()
+      .fold(BTreeMap::new(), |mut acc, (id, probability)| {
+        *acc.entry(rarity(id)).or_insert(Decimal::ZERO) += probability;
+        acc
+      })
+      .into_iter()
+      .rev()
+      .map(|(rare, rate)| GachaRateRare { rare, rate: (rate * Decimal::from(100)).round().to_i32().unwrap_or(0) })
+      .collect::<Vec<_>>()
+  };
+  let normal = pool.iter().map(|entry| (entry.member_id, entry.probability)).collect::<Vec<_>>();
+  let pity = pool
+    .iter()
+    .filter_map(|entry| entry.probability_pity.map(|pity| (entry.member_id, pity)))
+    .collect::<Vec<_>>();
+  debug!(gacha_id = params.gacha_id, assists = pool.len(), "assist gacha rates");
 
   Ok(Unsigned(GachaRateAssist {
     gacha_id: params.gacha_id,
-    rate: vec![],
-    limit_rate: vec![],
-    rare_rate: vec![],
-    limit_rare_rate: vec![],
+    rate: normal.iter().map(|&(id, probability)| rate_row(id, probability)).collect(),
+    limit_rate: pity.iter().map(|&(id, probability)| rate_row(id, probability)).collect(),
+    rare_rate: per_rarity(normal),
+    limit_rare_rate: per_rarity(pity),
   }))
+}
+
+/// Assist Recruit banners: their buttons have `policy` ASSIST in `gacha_item` (500001-500008).
+pub fn is_assist_gacha(gacha_id: i32) -> bool {
+  let id = gacha_id.to_string();
+  get_master_manager()
+    .get_master("gacha_item")
+    .iter()
+    .any(|row| row["gacha_id"].as_str() == Some(id.as_str()) && row["policy"].as_str() == Some("ASSIST"))
+}
+
+/// Chance of each rarity in an Assist Recruit without rows in `gacha.rates`, in percent. The
+/// official rates were not found anywhere: these are assumed (4★ like the member Recruit),
+/// split evenly among the assists of that rarity.
+const ASSIST_RARITY_RATES: [(i32, i64); 4] = [(4, 3_000), (3, 17_000), (2, 35_000), (1, 45_000)];
+
+/// (year, month, day) of a master date such as "2023/4/10 0:00:00"; "0" or empty = None.
+fn master_date(value: &str) -> Option<(i32, u32, u32)> {
+  let mut parts = value.split(['/', ' ']);
+  let year = parts.next()?.parse().ok()?;
+  let month = parts.next()?.parse().ok()?;
+  let day = parts.next()?.parse().ok()?;
+  Some((year, month, day))
+}
+
+/// Draw pool of an Assist Recruit from the master: the Recruit assists (`type` 0) released by
+/// the banner's start (collaboration assists, dated in the 2120s in the global master, are left
+/// out), with [ASSIST_RARITY_RATES].
+pub fn assist_fallback_pool(gacha_id: i32) -> Vec<DrawPoolEntry> {
+  let id = gacha_id.to_string();
+  let start = get_master_manager()
+    .get_master("gacha")
+    .iter()
+    .find(|row| row["gacha_id"].as_str() == Some(id.as_str()))
+    .and_then(|row| master_date(row["start_at"].as_str()?));
+  let mut candidates = crate::api::assist::assists()
+    .values()
+    .filter(|assist| assist.kind == 0)
+    .filter(|assist| match master_date(&assist.display_start) {
+      Some(released) => released.0 < 2100 && start.is_none_or(|start| released <= start),
+      None => false,
+    })
+    .collect::<Vec<_>>();
+  candidates.sort_by_key(|assist| (std::cmp::Reverse(assist.rare), assist.id));
+
+  let mut pool = Vec::new();
+  for (rare, rate) in ASSIST_RARITY_RATES {
+    let of_rarity = candidates.iter().filter(|assist| assist.rare == rare).collect::<Vec<_>>();
+    if of_rarity.is_empty() {
+      continue;
+    }
+    // Thousandths of a percent, rounded down: the weights only need to be proportional
+    let each = Decimal::new(rate / of_rarity.len() as i64, 3);
+    pool.extend(of_rarity.into_iter().map(|assist| DrawPoolEntry {
+      member_id: assist.id,
+      probability: each,
+      probability_pity: None,
+    }));
+  }
+  pool
+}
+
+/// `gacha.rates` rows of an Assist Recruit (item_id = assist id), or [assist_fallback_pool].
+pub async fn assist_draw_pool(client: &tokio_postgres::Client, gacha_id: i32) -> anyhow::Result<Vec<DrawPoolEntry>> {
+  let assists = crate::api::assist::assists();
+  let pool = load_rates(client, gacha_id, |id| {
+    assists.contains_key(&id) || assists.contains_key(&crate::api::assist::assist_of(id))
+  })
+  .await?
+  .into_iter()
+  .map(|mut entry| {
+    if !assists.contains_key(&entry.member_id) {
+      entry.member_id = crate::api::assist::assist_of(entry.member_id);
+    }
+    entry
+  })
+  .collect::<Vec<_>>();
+  if !pool.is_empty() {
+    return Ok(pool);
+  }
+  Ok(assist_fallback_pool(gacha_id))
+}
+
+/// Assist Recruit: pays Assist Recruit Tickets (one per draw, the ticket of the button), draws
+/// assists and gives them (copies raise the level, past the maximum they become Assist Medals).
+async fn assist_gacha(
+  state: Arc<AppState>,
+  session: Arc<Session>,
+  gacha_id: i32,
+  amount: usize,
+) -> Unsigned<CallResponse<dyn CallCustom>> {
+  match assist_gacha_impl(state, session, gacha_id, amount).await {
+    Ok(response) => Unsigned(response),
+    Err(error) => {
+      tracing::error!(?error, gacha_id, amount, "assist gacha failed");
+      Unsigned(CallResponse::new_custom(
+        crate::call::STATUS_ERROR,
+        Box::new(GachaResult { gacha_id, goods: vec![], bonus_info: None, bonus_step: None }),
+      ))
+    }
+  }
+}
+
+async fn assist_gacha_impl(
+  state: Arc<AppState>,
+  session: Arc<Session>,
+  gacha_id: i32,
+  amount: usize,
+) -> anyhow::Result<CallResponse<dyn CallCustom>> {
+  let amount = amount.max(1);
+  let mut client = state.get_database_client().await?;
+  let pool = assist_draw_pool(&client, gacha_id).await?;
+  let drawn = draw_from_pool(&pool, amount, &mut rand::rng());
+  anyhow::ensure!(!drawn.is_empty(), "empty assist pool for gacha {gacha_id}");
+  info!(gacha_id, ?drawn, "assist gacha draw");
+
+  let ticket_id = gacha_button(gacha_id, amount, GachaPayment::Quartz)
+    .or_else(|| gacha_button(gacha_id, 0, GachaPayment::Ticket))
+    .and_then(|row| row["ticket_gacha"].as_str()?.parse::<i64>().ok())
+    .filter(|&id| id != 0)
+    .unwrap_or(1);
+  let price = amount as i32;
+
+  let transaction = client.transaction().await.context("failed to start transaction")?;
+  let ticket_type = i32::from(RemoteDataItemType::AssistTicket) as i64;
+  #[rustfmt::skip]
+  let owned: i32 = transaction.query_opt(/* language=postgresql */ r#"
+    select quantity from user_items where user_id = $1 and item_type = $2 and item_id = $3
+  "#, &[&session.user_id, &ticket_type, &ticket_id]).await
+    .context("failed to read assist tickets")?.map(|row| row.get(0)).unwrap_or(0);
+  if owned < price {
+    warn!(gacha_id, amount, owned, "not enough Assist Recruit Tickets");
+    return Ok(CallResponse::new_custom(
+      crate::call::STATUS_QUARTZ_NOT_ENOUGH,
+      Box::new(GachaResult { gacha_id, goods: vec![], bonus_info: None, bonus_step: None }),
+    ));
+  }
+  let update = UpdateItemCountBy::new(&transaction).await?;
+  let paid = update
+    .run(session.user_id, (RemoteDataItemType::AssistTicket, ticket_id), -price)
+    .await?
+    .into_remote_data();
+
+  #[rustfmt::skip]
+  let log_statement = transaction.prepare(/* language=postgresql */ r#"
+    insert into gacha.user_draws (user_id, gacha_id, item_type, item_id, item_num)
+    values ($1, $2, $3, $4, 1)
+  "#).await.context("failed to prepare statement")?;
+  let assist_type: i32 = RemoteDataItemType::Assist.into();
+  let mut goods = Vec::new();
+  let mut remote = Vec::new();
+  let mut medals = 0;
+  for assist_id in drawn {
+    let (grant, granted) = crate::api::assist::grant_assist(&transaction, session.user_id, assist_id).await?;
+    use crate::api::assist::AssistGrant;
+    let (details, is_new) = match grant {
+      AssistGrant::New(owned) => (owned.details_id(), true),
+      AssistGrant::LevelUp(owned) => (owned.details_id(), false),
+      AssistGrant::Medals(count) => {
+        medals += count;
+        let max = crate::api::assist::assists().get(&assist_id).map(|assist| assist.max_level).unwrap_or(1);
+        (crate::api::assist::details_id(assist_id, max), false)
+      }
+    };
+    goods.push(GachaGood::new(assist_type, details, 1, is_new));
+    remote.extend(granted);
+    transaction
+      .execute(&log_statement, &[&session.user_id, &(gacha_id as i64), &assist_type, &details])
+      .await
+      .context("failed to log assist draw")?;
+  }
+  transaction.commit().await.context("failed to commit transaction")?;
+  info!(gacha_id, ?goods, medals, "assist gacha result");
+
+  let mut response: CallResponse<dyn CallCustom> =
+    CallResponse::new_success(Box::new(GachaResult { gacha_id, goods, bonus_info: None, bonus_step: None }));
+  response.remote.extend(remote);
+  response.remote.extend(paid);
+  Ok(response)
+}
+
+/// Assist Recruit draw under a method name of its own. The name and body are not known yet
+/// (only `gacharate_assist` and `gacha_assist_log` are): the body is logged, the gacha is taken
+/// from `gacha_id` and the number of draws from the first count-like field (1 if none).
+pub async fn gacha_assist(state: Arc<AppState>, session: Arc<Session>, request: crate::api::ApiRequest) -> impl IntoHandlerResponse {
+  info!(body = ?request.body, "assist gacha request");
+  let gacha_id: i32 = request.body.get("gacha_id").and_then(|value| value.parse().ok()).unwrap_or(500007);
+  let amount = ["drawcount", "draw_count", "count", "num", "amount"]
+    .iter()
+    .find_map(|key| request.body.get(*key)?.parse::<usize>().ok())
+    .unwrap_or(1);
+  assist_gacha(state, session, gacha_id, amount).await
 }
 
 // See [Wonder_Api_GachaAssistLogResponseDto_Fields]
@@ -747,10 +978,9 @@ pub struct GachaLogItem {
   pub gacha_id: i32,
 }
 
-pub async fn gacha_assist_log() -> impl IntoHandlerResponse {
-  warn!("encountered stub: gacha_assist_log");
-
-  Ok(Unsigned(GachaAssistLog { goods: vec![] }))
+/// Assist Recruit history: the assist draws of `gacha.user_draws`.
+pub async fn gacha_assist_log(state: Arc<AppState>, session: Arc<Session>) -> impl IntoHandlerResponse {
+  draw_log(&state, &session, true).await
 }
 
 #[derive(Debug)]
@@ -945,23 +1175,29 @@ pub struct GachaRateBonusItem {
 
 impl CallCustom for GachaRate {}
 
-/// Draw history shown in the gacha menu. The client shows the most recent entries.
+/// Draw history shown in the gacha menu (members; assists have [gacha_assist_log]).
 pub async fn gacha_log(state: Arc<AppState>, session: Arc<Session>) -> impl IntoHandlerResponse {
+  draw_log(&state, &session, false).await
+}
+
+/// The 100 most recent draws, of assists or of everything else.
+async fn draw_log(state: &AppState, session: &Session, assists: bool) -> anyhow::Result<Unsigned<GachaAssistLog>> {
   let client = state.get_database_client().await?;
+  let assist_type: i32 = RemoteDataItemType::Assist.into();
   #[rustfmt::skip]
   let statement = client
     .prepare(/* language=postgresql */ r#"
       select gacha_id, item_type, item_id, item_num,
              to_char(drawn_at at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS') as time
       from gacha.user_draws
-      where user_id = $1
+      where user_id = $1 and (item_type = $2) = $3
       order by drawn_at desc, id desc
       limit 100
     "#)
     .await
     .context("failed to prepare statement")?;
   let rows = client
-    .query(&statement, &[&session.user_id])
+    .query(&statement, &[&session.user_id, &assist_type, &assists])
     .await
     .context("failed to execute query")?;
 
@@ -992,6 +1228,21 @@ pub struct DrawPoolEntry {
 /// Loads the draw pool of a gacha from `gacha.rates`.
 /// Rows whose `item_id` is not a member in master data are skipped, so a bad row cannot crash a pull.
 pub async fn load_draw_pool(client: &tokio_postgres::Client, gacha_id: i32) -> anyhow::Result<Vec<DrawPoolEntry>> {
+  let members = get_master_manager().get_master("member");
+  let known_members = members
+    .iter()
+    .filter_map(|member| member["id"].as_str().and_then(|id| id.parse::<i64>().ok()))
+    .collect::<std::collections::HashSet<_>>();
+  load_rates(client, gacha_id, |id| known_members.contains(&id)).await
+}
+
+/// `gacha.rates` rows of a gacha whose `item_id` passes [known] (others are skipped with a
+/// warning).
+async fn load_rates(
+  client: &tokio_postgres::Client,
+  gacha_id: i32,
+  known: impl Fn(i64) -> bool,
+) -> anyhow::Result<Vec<DrawPoolEntry>> {
   #[rustfmt::skip]
   let statement = client
     .prepare(/* language=postgresql */ r#"
@@ -1006,12 +1257,6 @@ pub async fn load_draw_pool(client: &tokio_postgres::Client, gacha_id: i32) -> a
     .await
     .context("failed to execute query")?;
 
-  let members = get_master_manager().get_master("member");
-  let known_members = members
-    .iter()
-    .filter_map(|member| member["id"].as_str().and_then(|id| id.parse::<i64>().ok()))
-    .collect::<std::collections::HashSet<_>>();
-
   Ok(
     rows
       .into_iter()
@@ -1021,15 +1266,11 @@ pub async fn load_draw_pool(client: &tokio_postgres::Client, gacha_id: i32) -> a
         probability_pity: row.get("probability_pity"),
       })
       .filter(|entry| {
-        let known = known_members.contains(&entry.member_id);
-        if !known {
-          warn!(
-            ?gacha_id,
-            member_id = entry.member_id,
-            "gacha rate references unknown member, skipping"
-          );
+        let is_known = known(entry.member_id);
+        if !is_known {
+          warn!(?gacha_id, item_id = entry.member_id, "gacha rate references unknown item, skipping");
         }
-        known
+        is_known
       })
       .collect(),
   )
