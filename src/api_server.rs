@@ -415,7 +415,7 @@ async fn api_call(
     if response.response.status == 0 && crate::api::mission_progress::is_counted(&method) {
       if let Some(session) = session.as_ref() {
         if let Ok(client) = state.get_database_client().await {
-          if let Err(error) = crate::api::mission_progress::count_call(&client, session.user_id, &method).await {
+          if let Err(error) = crate::api::mission_progress::count_call(&client, session.user_id, &method, &request.body, !response.response.remote.is_empty()).await {
             warn!(?error, "failed to count call for missions");
           }
         }
