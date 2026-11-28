@@ -2,7 +2,7 @@
 
 Fork de [Axel](https://github.com/Assasans/axel) (servidor de fans de *KonoSuba: Fantastic Days*) para jugar en local con servidor propio, controlar banners, probabilidades, eventos y kits, y añadir contenido nuevo. Uso personal.
 
-_Última actualización: 2026-11-12_
+_Última actualización: 2026-11-28_
 
 ## Estado actual
 
@@ -147,14 +147,19 @@ Fase 3–4 (redirigir el cliente y servidor mínimo). El 2026-11-12 quedó monta
   - Los retos de mazmorra (`DungeonChallenge`) se dejan sin gastar a propósito: la respuesta de empezar zona no lleva contador y no sabemos cómo los descuenta el cliente; con intentos ilimitados se juega igual.
 - **Copias y arranque** (#81): `scripts/konofan/copia-bd.sh [etiqueta]` guarda la base de datos en `~/backups` (las automáticas se rotan, se quedan 14; las que llevan etiqueta no se borran). `scripts/konofan/restaurar-bd.sh <copia>` la devuelve a una copia: con Axel parado, tras copiar el estado actual y pidiendo que escribas RESTAURAR. `scripts/konofan/arrancar.sh` arranca Axel en segundo plano, con una copia automática si hoy no hay ninguna, y espera a que diga que ha arrancado (registro en `logs/`).
 - **Instalación local en Windows** (rama `instalacion-windows-mumu`): `scripts/konofan/setup-wsl.sh`, `scripts/konofan/mirror-assets.sh` y la guía [docs/konofan/INSTALAR-WINDOWS-MUMU.md](docs/konofan/INSTALAR-WINDOWS-MUMU.md). Probado de punta a punta en Ubuntu 24.04 (PostgreSQL 16, nginx, TLS), sin el juego.
+- **Stubs completados** (#PRNUM, 28/11). De los 37 avisos `encountered stub` del código, en el registro real del PC solo salían dos (`idlink_confirm_google` y `advertisement_reward_status`); el resto son de multijugador, amigos o Google, que no se usan jugando solo.
+  - **Transfer ID** (Menu → Data Transfer): `newid` da un ID de 8 caracteres con la contraseña que escribas, `idconfirm` enseña nombre y rango de la cuenta, e `idlogin` enlaza el dispositivo nuevo a ella (el siguiente `login` ya entra en esa cuenta). La contraseña se guarda con SHA-256 y sal, el ID no distingue mayúsculas, y a diferencia del original el ID sigue valiendo tras usarlo y el dispositivo viejo no se desconecta: sirve para jugar la misma cuenta en otra instancia de MuMu o tras reinstalar. **Necesita la migración `20261128000001_add_user_transfer_ids.sql`** (tabla `user_transfer_ids`). Probado con peticiones simuladas: ID/contraseña mal → -104, misma cuenta → -169.
+  - **«Dónde conseguirlo»** de los materiales (`blacksmithquestlist` en la herrería y `huntingquest_list_by_item` en la ficha del objeto): antes listaba todas las fases con coronas y estado inventados y canjes de ejemplo. Ahora sale de `src/api/material_source.rs`: fases de Main desbloqueadas, Free Quests desbloqueadas de las zonas abiertas hoy, fases de los eventos activos, con coronas, estado e intentos de hoy reales, y los canjes abiertos cuyo lote da el objeto.
+  - **Delete Account** (Menu): desenlaza todos los dispositivos de la cuenta, así que el siguiente inicio crea una nueva; los datos no se borran (se recupera con su Transfer ID o volviendo a meter el token en `user_devices`, que queda en el registro).
+  - Avisos falsos quitados del registro: `gacha_rate` y `party_change_assist` ya funcionaban; `idlink_confirm_google`, `advertisement_reward_status`, `mission_home` y las compras de Google pasan a `debug` porque no hay nada que hacer en local.
 
 ## Qué falta
 
 - El **+ de las gemas** se queda cargando: el juego espera a Google Play Billing y la petición nunca llega al servidor. Solo se arregla en el cliente; de momento, gemas por el buzón.
 - Sin comprobar en el juego: que el cliente acepte rango y experiencia absolutos tras el combate (se mandan como las monedas) y que las fases bloqueadas se oculten bien.
 - Battle Arena EX: probada en el juego (combates y Skip). El bono de defensa pesa mucho en la puntuación; quizá convenga escalarlo con los supervivientes. Los retos de mazmorra (`DungeonChallenge`) se compran pero no se gastan (intentos ilimitados).
-- Endpoints todavía en stub (~100 avisos `encountered stub` en el código): sorteo de eventos, compras que fallan por el cliente, vincular cuenta, etc.
-- Transfer ID en stub. Room Invitation sale vacía (no hay más jugadores). 
+- Endpoints todavía en stub (24 avisos `encountered stub`): multijugador (salas, invitaciones, registros de combate), amigos (buscar, pedir, silenciar, quitar: no hay más jugadores), registros de Arena y del jefe (`scorechallenge_log`, `score_challenge_best_score_party`, `marathon_single_log`), jefe de emergencia (`battle_quest_info`/`battle_marathon_info` sin jefe), gacha de ayudantes (`gacha_rate_assist`, `gacha_assist_log`) y `panel_mission` (misiones de panel con progreso 0/100: candidato siguiente, se puede reutilizar `mission_progress`).
+- Room Invitation sale vacía (no hay más jugadores).
 - Herramientas propias: **panel web** (Pablo lo quiere) para ver jugadores, tiradas y registros, y editar banners, probabilidades, eventos y personajes.
 
 ## Fallos encontrados jugando (2026-11-12)

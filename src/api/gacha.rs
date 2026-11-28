@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use crate::user::grant::{grant_member, TUTORIAL_GACHA_MEMBERS};
 use std::sync::Arc;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::api::master_all::get_master_manager;
 use crate::api::{NotificationData, RemoteDataItemType};
@@ -768,7 +768,7 @@ pub struct DatabaseGachaRate {
 // TODO: Per-rarity probabilities do not sum to 100% and per-item probabilities can fluctuate,
 //  e.g. 0.015% and 0.014%. Maybe original server did some corrections for per-rarity values.
 pub async fn gacha_rate(state: Arc<AppState>, Params(params): Params<GachaRateRequest>) -> impl IntoHandlerResponse {
-  warn!(?params, "encountered stub: gacha_rate");
+  debug!(?params, "gacha rates");
 
   let client = state.get_database_client().await?;
   let rates = {

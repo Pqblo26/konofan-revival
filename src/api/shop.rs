@@ -2,7 +2,7 @@ use crate::call::CallCustom;
 use crate::extractor::Params;
 use crate::handler::{IntoHandlerResponse, Unsigned};
 use serde::{Serialize, Deserialize};
-use tracing::warn;
+use tracing::debug;
 
 // See [Wonder_Api_PurchaseGoogleLimitedProductsStatusResponseDto_Fields]
 #[derive(Debug, Serialize)]
@@ -21,7 +21,8 @@ pub struct GoogleLimitedProductStatus {
 }
 
 pub async fn purchase_google_limited_products_status() -> impl IntoHandlerResponse {
-  warn!("encountered stub: purchase_google_limited_products_status");
+  // Real money purchases need Google Play Billing, never available locally
+  debug!("purchase_google_limited_products_status");
 
   Unsigned(PurchaseGoogleLimitedProductsStatus { product_list: vec![] })
 }
@@ -42,7 +43,7 @@ impl CallCustom for PurchaseGoogleChargeStatus {}
 pub async fn purchase_google_charge_status(
   Params(params): Params<PurchaseGoogleChargeStatusRequest>,
 ) -> impl IntoHandlerResponse {
-  warn!(?params, "encountered stub: purchase_google_charge_status");
+  debug!(?params, "purchase_google_charge_status");
 
   Unsigned(PurchaseGoogleChargeStatus { charge_total: 2112 })
 }

@@ -1,6 +1,6 @@
 use jwt_simple::prelude::Serialize;
 use serde::Deserialize;
-use tracing::warn;
+use tracing::debug;
 
 use crate::call::CallCustom;
 use crate::extractor::Params;
@@ -21,6 +21,7 @@ pub struct IdLinkConfirmGoogleRequest {
 }
 
 pub async fn idlink_confirm_google(Params(params): Params<IdLinkConfirmGoogleRequest>) -> impl IntoHandlerResponse {
-  warn!(?params.uuid, "encountered stub: idlink_confirm_google");
+  // Asked at every title screen; linking to Google needs their servers, so never linked
+  debug!(?params.uuid, "idlink_confirm_google: not linked");
   Unsigned(IdLinkConfirmGoogle { islink: false })
 }
