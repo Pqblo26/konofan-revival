@@ -172,20 +172,15 @@ pub async fn give_bonus(
   let Some((bonus_type, bonus_type_id)) = button.and_then(button_bonus) else {
     return Ok((None, vec![]));
   };
-  let (pack_id, rare) = match bonus_type {
-    BONUS_FIXED => (bonus_type_id, 0),
+  let pack_id = match bonus_type {
+    BONUS_FIXED => bonus_type_id,
     BONUS_RANDOM => {
       let rates = load_bonus_rates(&**transaction, gacha_id).await?;
       let Some(pack_id) = draw_pack(&rates, &mut rand::rng()) else {
         warn!(gacha_id, "random gacha gift without rows in gacha.bonus_rates, no gift");
         return Ok((None, vec![]));
       };
-      // Assumed: rare = 1 for the least likely pack of the table (the client's use is unknown)
-      let lowest = rates.iter().map(|(_, probability)| *probability).min();
-      let highest = rates.iter().map(|(_, probability)| *probability).max();
-      let chosen = rates.iter().find(|(id, _)| *id == pack_id).map(|(_, probability)| *probability);
-      let rare = i32::from(lowest != highest && chosen == lowest);
-      (pack_id, rare)
+      pack_id
     }
     other => {
       warn!(gacha_id, bonus_type = other, bonus_type_id, "unknown gacha bonus type, no gift");
@@ -210,8 +205,12 @@ pub async fn give_bonus(
         .into_iter()
         .map(|(item_type, item_id, item_num)| BonusItem { item_type, item_id, item_num })
         .collect(),
-      rare,
-      bonus_type,
+      // Seen in MuMu (28/11): with bonus_type 2 (and rare 0/1, bonus_animation "") the client
+      // stops on the result with "Data Load Failed" and makes no request (it loads something
+      // that is not in the asset catalog). The fixed-gift form shows fine, so random gifts are
+      // shown as fixed until the client's use of rare/bonus_animation is known.
+      rare: 0,
+      bonus_type: BONUS_FIXED,
       bonus_animation: String::new(),
     }),
     remote,
