@@ -623,7 +623,7 @@ fn stage_chest(stage: &Value) -> String {
 /// past now, so they take turns by week. Only dungeons whose "Select Dungeon" banner
 /// (`DungeonButton/DungeonList/dungeon_banner_N.png`) is in the asset catalogs: 1 and 9-31.
 /// 2-8 (and 11-14, 99) show a pink placeholder.
-fn current_dungeon_id(now: DateTime<Utc>) -> i32 {
+pub(crate) fn current_dungeon_id(now: DateTime<Utc>) -> i32 {
   let ids = get_master_manager()
     .get_master("dungeon")
     .iter()
@@ -1040,6 +1040,17 @@ async fn load_clears<'a>(executor: impl Into<QueryExecutor<'a>>, user_id: UserId
     select area_id, clear_rank from user_dungeon_clears where user_id = $1
   "#, &[&user_id]).await.context("failed to read dungeon clears")?;
   Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
+}
+
+/// What "where to get it" needs from the dungeons: the open dungeon, the clear rank of each
+/// cleared area and the area in progress (0 when none).
+pub(crate) async fn material_progress(
+  client: &deadpool_postgres::Client,
+  user_id: UserId,
+) -> anyhow::Result<(i32, HashMap<i32, i32>, i32)> {
+  let clears = load_clears(client, user_id).await?;
+  let run = DungeonRun::load(client, user_id).await?;
+  Ok((current_dungeon_id(Utc::now()), clears, run.map(|run| run.area_id).unwrap_or(0)))
 }
 
 /// Always "no area in progress". With an area id the game skips dungeon_list and dungeon_top and
