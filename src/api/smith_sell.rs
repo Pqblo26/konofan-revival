@@ -183,14 +183,19 @@ pub async fn sale(state: Arc<AppState>, request: ApiRequest, session: Arc<Sessio
   let mut response = CallResponse::new_success_empty();
   let mut earned = 0i64;
   for item in &items {
-    if matches!(item.item_type, 4 | 5) {
+    // Weapons (5) and accessories (6); locked or equipped ones stay
+    if matches!(item.item_type, 5 | 6) {
       #[rustfmt::skip]
       let row = transaction.query_opt(/* language=postgresql */ r#"
-        delete from user_items_equipment where id = $1 and user_id = $2 and not is_locked
+        delete from user_items_equipment e where id = $1 and user_id = $2 and not is_locked
+          and not exists (
+            select 1 from user_party_forms f
+            where f.user_id = e.user_id and (f.weapon_id = e.id or f.accessory_id = e.id)
+          )
         returning item_type, item_id, level
       "#, &[&item.target_item_id, &session.user_id]).await.context("failed to sell equipment")?;
       let Some(row) = row else {
-        warn!(?item, "equipment to sell not found or locked");
+        warn!(?item, "equipment to sell not found, locked or equipped");
         continue;
       };
       let (item_type, item_id, level): (i64, i64, i32) = (row.get(0), row.get(1), row.get(2));

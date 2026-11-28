@@ -17,9 +17,9 @@ fn int(row: &Value, key: &str) -> i64 {
   row[key].as_str().and_then(|value| value.parse().ok()).unwrap_or(0)
 }
 
-/// (base master, details master) for weapons (5) and accessories (4).
+/// (base master, details master) for weapons (5) and accessories (6).
 fn masters(item_type: i32) -> (&'static str, &'static str) {
-  if item_type == 4 {
+  if item_type == 6 {
     ("equip_accessory", "equip_accessory_details")
   } else {
     ("equip_weapon", "equip_weapon_details")
@@ -91,7 +91,7 @@ fn is_equipment(item_type: i32) -> bool {
   matches!(item_type, 5 | 6)
 }
 
-/// Takes the weapons and accessories the client chose as materials (locked ones stay) and checks
+/// Takes the weapons and accessories the client chose as materials (locked and equipped ones stay) and checks
 /// they cover the equipment in `cost`. Returns None when they do not; the caller then must not
 /// commit.
 pub async fn use_material_equipment(
@@ -105,11 +105,15 @@ pub async fn use_material_equipment(
   for material in materials {
     #[rustfmt::skip]
     let deleted = transaction.query_opt(/* language=postgresql */ r#"
-      delete from user_items_equipment where id = $1 and user_id = $2 and not is_locked
+      delete from user_items_equipment e where id = $1 and user_id = $2 and not is_locked
+        and not exists (
+          select 1 from user_party_forms f
+          where f.user_id = e.user_id and (f.weapon_id = e.id or f.accessory_id = e.id)
+        )
       returning item_type, item_id, level
     "#, &[&(material.unique_id as i64), &user_id]).await.context("failed to use material equipment")?;
     let Some(row) = deleted else {
-      tracing::warn!(unique_id = material.unique_id, "material equipment not found or locked");
+      tracing::warn!(unique_id = material.unique_id, "material equipment not found, locked or equipped");
       continue;
     };
     let (item_type, item_id, level): (i64, i64, i32) = (row.get(0), row.get(1), row.get(2));

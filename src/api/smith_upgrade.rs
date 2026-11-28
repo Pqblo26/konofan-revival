@@ -59,6 +59,8 @@ pub async fn item_power_up_list(state: Arc<AppState>, session: Arc<Session>) -> 
     .query(&statement, &[&session.user_id])
     .await
     .context("failed to execute query")?;
+  let (equipped_weapon_list, equipped_accessory_list) =
+    crate::api::smith_craft::equipped_lists(&client, session.user_id).await?;
 
   Ok(Unsigned(PowerUpList {
     items: items
@@ -72,8 +74,8 @@ pub async fn item_power_up_list(state: Arc<AppState>, session: Arc<Session>) -> 
         trial: false,
       })
       .collect(),
-    equipped_weapon_list: vec![],
-    equipped_accessory_list: vec![],
+    equipped_weapon_list,
+    equipped_accessory_list,
   }))
 }
 

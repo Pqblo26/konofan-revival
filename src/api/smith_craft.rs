@@ -41,48 +41,62 @@ pub struct BlacksmithEquippedItemResponseDto {
   pub is_challenging_dungeon: bool,
 }
 
-pub async fn blacksmith_list() -> impl IntoHandlerResponse {
-  let equip_weapons = get_master_manager().get_master("equip_weapon");
-  let equip_accessories = get_master_manager().get_master("equip_accessory");
-  let items = get_master_manager()
-    .get_master("item")
-    .into_iter()
-    .map(|item| {
-      let id = item["id"].as_str().unwrap().to_string();
-      (id, item)
-    })
-    .collect::<HashMap<_, _>>();
+/// Weapons and accessories in the user's parties, with how many parties use each, so the client
+/// marks them and does not offer them as materials.
+pub async fn equipped_lists(
+  client: &deadpool_postgres::Client,
+  user_id: crate::user::id::UserId,
+) -> anyhow::Result<(Vec<BlacksmithEquippedItemResponseDto>, Vec<BlacksmithEquippedItemResponseDto>)> {
+  #[rustfmt::skip]
+  let rows = client.query(/* language=postgresql */ r#"
+    select e.id, e.item_type, e.item_id, count(distinct f.party_id) as parties
+    from user_items_equipment e
+    join user_party_forms f on f.user_id = e.user_id and (f.weapon_id = e.id or f.accessory_id = e.id)
+    where e.user_id = $1
+    group by e.id, e.item_type, e.item_id
+  "#, &[&user_id]).await.context("failed to read equipped items")?;
+  let (mut weapons, mut accessories) = (Vec::new(), Vec::new());
+  for row in rows {
+    // Base id, as in the master (like itempoweruplist)
+    let (id, item_type, item_id): (i64, i64, i64) = (row.get(0), row.get(1), row.get(2));
+    let entry = BlacksmithEquippedItemResponseDto {
+      unique_id: id,
+      item_id,
+      use_party_num: row.get::<_, i64>(3) as i32,
+      is_challenging_dungeon: false,
+    };
+    if item_type == 6 {
+      accessories.push(entry);
+    } else {
+      weapons.push(entry);
+    }
+  }
+  Ok((weapons, accessories))
+}
 
-  let get_item_type = |item_id: i64| -> i32 {
-    let item = items
-      .get(&item_id.to_string())
-      .expect(&format!("item {} not found", item_id));
-    item["type"].as_str().unwrap().parse().unwrap()
-  };
-
-  Ok(Unsigned(BlacksmithList {
-    items: equip_weapons
-      .into_iter()
-      // .filter(|item| item["item_id"].as_str().unwrap().parse::<i32>().unwrap() == 11110)
+pub async fn blacksmith_list(state: Arc<AppState>, session: Arc<Session>) -> impl IntoHandlerResponse {
+  let recipes = |master: &str, item_type: RemoteDataItemType| {
+    get_master_manager()
+      .get_master(master)
+      .iter()
       .map(|item| BlacksmithlistItemsResponseDto {
         item_id: item["item_id"].as_str().unwrap().parse().unwrap(),
-        item_type: RemoteDataItemType::Weapon.into(),
+        item_type: item_type.into(),
         unlock: 1,
         newflag: 0,
       })
-      .collect(),
-    equipped_weapon_list: equip_weapons
-      .into_iter()
-      .filter(|item| item["item_id"].as_str().unwrap().parse::<i32>().unwrap() == 11110)
-      .enumerate()
-      .map(|(i, item)| BlacksmithEquippedItemResponseDto {
-        unique_id: 1000011110,
-        item_id: item["item_id"].as_str().unwrap().parse().unwrap(),
-        use_party_num: 0,
-        is_challenging_dungeon: true,
-      })
-      .collect(),
-    equipped_accessory_list: vec![],
+      .collect::<Vec<_>>()
+  };
+  let mut items = recipes("equip_weapon", RemoteDataItemType::Weapon);
+  items.extend(recipes("equip_accessory", RemoteDataItemType::Accessory));
+
+  let client = state.get_database_client().await?;
+  let (equipped_weapon_list, equipped_accessory_list) = equipped_lists(&client, session.user_id).await?;
+
+  Ok(Unsigned(BlacksmithList {
+    items,
+    equipped_weapon_list,
+    equipped_accessory_list,
   }))
 }
 
