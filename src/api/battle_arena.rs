@@ -111,7 +111,7 @@ impl CallCustom for ScoreChallengeBestScorePartyResponse {}
 
 // See [Wonder_Api_ScorechallengebestscorepartyMemberResponseDto_Fields]
 // See [Wonder_Api_BasicBestScorePartyMemberResponseDto_Fields]
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct BestScorePartyMember {
   pub member_id: i64,
   pub lv: i32,
@@ -119,7 +119,7 @@ pub struct BestScorePartyMember {
 }
 
 // See [Wonder_Api_ScorechallengebestscorepartyPartyResponseDto_Fields]
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ScoreChallengeBestScoreParty {
   pub party_forms: Vec<ScoreChallengeBestscorePartyFormInfoResponse>,
   pub assist: i32,
@@ -130,7 +130,7 @@ pub struct ScoreChallengeBestScoreParty {
 // See [Wonder_Api_ScorechallengeBestscorePartyFormInfoResponseDto_Fields]
 // See [Wonder_Api_BasicBestScorePartyFormInfoResponseDto_Fields]
 /// Member IDs must be master IDs, not client-unique IDs, compared to other PartyForm structs.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ScoreChallengeBestscorePartyFormInfoResponse {
   pub form_no: i32,
   pub main: i32,
@@ -144,7 +144,7 @@ pub struct ScoreChallengeBestscorePartyFormInfoResponse {
 
 // See [Wonder_Api_ScorechallengeBestscorePartyPassiveSkillInfoResponseDto_Fields]
 // See [Wonder_Api_BasicBestScorePartyPassiveSkillInfoResponseDto_Fields]
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ScoreChallengeBestscorePartyPassiveSkillInfoResponse {
   pub skill_id: i64,
   pub member_id: i64,
@@ -156,54 +156,114 @@ pub struct ScoreChallengeBestScorePartyRequest {
   pub scorechallengeid: i32,
 }
 
+/// The team that made a best score, saved with the score (`user_score_challenge_best.party`)
+/// because the player may change the team afterwards.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct BestScorePartySnapshot {
+  pub strength: i32,
+  pub party: ScoreChallengeBestScoreParty,
+  pub member: Vec<BestScorePartyMember>,
+}
+
+/// Assist master id: since the assists are owned (user_assists), teams keep `assist_id * 100 + 1`.
+fn assist_master_id(id: i64) -> i32 {
+  (if id > 99_999_999 { id / 100 } else { id }) as i32
+}
+
+/// The team [party_no] as it fights now, with master ids (another player's client does not have
+/// the members, weapons or accessories), for the ranking's "best score team".
+pub async fn best_score_party_snapshot(
+  client: &deadpool_postgres::Client,
+  user_id: UserId,
+  party_no: i64,
+) -> anyhow::Result<BestScorePartySnapshot> {
+  let mut party = crate::api::battle::fetch_battle_party(client, user_id, party_no).await?;
+  let members = FetchUserMembersIn::new(client).await?.run(user_id, &party.member_ids()).await?;
+  crate::api::party_info::set_form_strengths(std::slice::from_mut(&mut party), &members);
+
+  // Weapons and accessories by their master id at their level (`item_id_details`)
+  let (weapons, accessories) = crate::api::party::equipment_wire(&crate::api::party::load_equipment(client, user_id).await?);
+  let weapons = weapons.iter().map(|weapon| (weapon.id, weapon.weapon_id)).collect::<HashMap<_, _>>();
+  let accessories = accessories.iter().map(|accessory| (accessory.id, accessory.accessory_id)).collect::<HashMap<_, _>>();
+
+  Ok(BestScorePartySnapshot {
+    strength: party.party_forms.iter().map(|form| form.strength).sum(),
+    party: ScoreChallengeBestScoreParty {
+      party_forms: party
+        .party_forms
+        .iter()
+        .map(|form| ScoreChallengeBestscorePartyFormInfoResponse {
+          form_no: form.form_no,
+          main: form.main,
+          sub1: form.sub1,
+          sub2: form.sub2,
+          weapon: weapons.get(&form.weapon).copied().unwrap_or(0),
+          acc: accessories.get(&form.acc).copied().unwrap_or(0),
+          specialskill: form.specialskill.special_skill_id as i64,
+          skill_pa_fame: form.skill_pa_fame_master,
+        })
+        .collect(),
+      assist: assist_master_id(party.assist),
+      sub_assists: party.sub_assists.iter().map(|id| assist_master_id(*id)).collect(),
+      party_passive_skill: ScoreChallengeBestscorePartyPassiveSkillInfoResponse {
+        skill_id: party.party_passive_skill.skill_id,
+        member_id: party.party_passive_skill.user_member_id,
+      },
+    },
+    member: members
+      .iter()
+      .map(|member| BestScorePartyMember { member_id: member.id as i64, lv: member.level(), ex_flg: 0 })
+      .collect(),
+  })
+}
+
+/// The ranking's "best score team": the team of the player's highest score in that arena (any
+/// difficulty), as it was in that battle.
 pub async fn score_challenge_best_score_party(
   state: Arc<AppState>,
   session: Arc<Session>,
   Params(params): Params<ScoreChallengeBestScorePartyRequest>,
 ) -> impl IntoHandlerResponse {
-  warn!(?params, "encountered stub: score_challenge_best_score_party");
-
   let client = state.get_database_client().await?;
+  // The ranking only lists players of this server, by their user id
+  let user_id = if params.user_no > 0 { UserId::new(params.user_no as i64) } else { session.user_id };
+  let score_challenge_id = if params.scorechallengeid > 0 {
+    params.scorechallengeid
+  } else {
+    current_score_challenge(Utc::now())
+  };
+  let stage_ids = arena_stages(score_challenge_id).iter().map(|(id, _)| *id).collect::<Vec<_>>();
 
-  // Send only members that are used in the party, no hardlock occurs, but just to expose less data
-  let fetch_members = FetchUserMembers::new(&client).await.unwrap();
-  let members = fetch_members.run(session.user_id).await.unwrap();
+  #[rustfmt::skip]
+  let saved = client.query_opt(/* language=postgresql */ r#"
+    select party from user_score_challenge_best
+    where user_id = $1 and quest_id = any($2) and party is not null
+    order by best_score desc
+    limit 1
+  "#, &[&user_id, &stage_ids]).await.context("failed to read the best score team")?
+    .and_then(|row| serde_json::from_value::<BestScorePartySnapshot>(row.get(0)).ok());
+  let snapshot = match saved {
+    Some(snapshot) => snapshot,
+    // Scores from before the team was saved: show the first team
+    None => best_score_party_snapshot(&client, user_id, 1).await?,
+  };
+
+  let arena = load_arena(&client, user_id, score_challenge_id).await?;
+  #[rustfmt::skip]
+  let user = client.query_opt(/* language=postgresql */ r#"
+    select coalesce(username, ''), favorite_member from users where id = $1
+  "#, &[&user_id]).await.context("failed to read user")?;
+  info!(%user_id, score_challenge_id, total = arena.total(), "arena best score team");
 
   Ok(Unsigned(ScoreChallengeBestScorePartyResponse {
-    user_name: "Megumin".to_string(),
-    icon: 1083110,
-    rank: 42,
-    bestscore: 120_000_000,
-    party_name: "Kazumin".to_string(),
-    strength: 99999,
-    party: ScoreChallengeBestScoreParty {
-      party_forms: (1..=5)
-        .map(|i| ScoreChallengeBestscorePartyFormInfoResponse {
-          form_no: i as i32,
-          main: members.get(i - 1).map_or(0, |m| m.id),
-          sub1: 0,
-          sub2: 0,
-          weapon: 0,
-          acc: 0,
-          specialskill: 100001,
-          skill_pa_fame: 0,
-        })
-        .collect::<Vec<_>>(),
-      assist: 0,
-      sub_assists: vec![],
-      party_passive_skill: ScoreChallengeBestscorePartyPassiveSkillInfoResponse {
-        skill_id: 0,
-        member_id: 0,
-      },
-    },
-    member: members
-      .iter()
-      .map(|m| BestScorePartyMember {
-        member_id: m.id as i64,
-        lv: m.level(),
-        ex_flg: 0,
-      })
-      .collect::<Vec<_>>(),
+    user_name: user.as_ref().map(|row| row.get(0)).unwrap_or_default(),
+    icon: user.as_ref().map(|row| row.get(1)).unwrap_or(0),
+    rank: if arena.total() > 0 { 1 } else { 0 },
+    bestscore: clamp_score(arena.total()),
+    party_name: String::new(),
+    strength: snapshot.strength,
+    party: snapshot.party,
+    member: snapshot.member,
   }))
 }
 
@@ -412,7 +472,16 @@ pub async fn score_challenge_log(
   session: Arc<Session>,
   Params(params): Params<ScoreChallengeLogRequest>,
 ) -> anyhow::Result<impl IntoHandlerResponse> {
-  warn!(?params, "encountered stub: scorechallenge_log");
+  let client = state.get_database_client().await?;
+  let log = crate::api::battle::BattleLog {
+    kind: "scorechallenge",
+    event_id: params.event_id,
+    quest_id: params.stage_id,
+    party_no: params.party_id,
+    room_no: None,
+    log: params.log,
+  };
+  crate::api::battle::save_battle_log(&client, session.user_id, &log).await?;
 
   // See [Wonder_Api_EventScorechallengeLogResponseDto_Fields]
   Ok(Unsigned(()))
@@ -594,6 +663,14 @@ pub async fn score_challenge_result(
   let (score_challenge_id, mode, stage_pack) = arena_of_stage(params.quest_id).context("unknown arena stage")?;
 
   let mut client = state.get_database_client().await?;
+  // The team of this battle, saved with the score if it is a new best (the ranking shows it)
+  let party = match best_score_party_snapshot(&client, session.user_id, params.party_no as i64).await {
+    Ok(snapshot) => serde_json::to_value(snapshot).ok(),
+    Err(error) => {
+      warn!(?error, party_no = params.party_no, "could not read the arena team");
+      None
+    }
+  };
   let transaction = client.transaction().await.context("failed to start transaction")?;
   #[rustfmt::skip]
   let practice = transaction.query_opt(/* language=postgresql */ r#"
@@ -618,10 +695,15 @@ pub async fn score_challenge_result(
   } else {
     #[rustfmt::skip]
     transaction.execute(/* language=postgresql */ r#"
-      insert into user_score_challenge_best (user_id, quest_id, best_score) values ($1, $2, $3)
+      insert into user_score_challenge_best (user_id, quest_id, best_score, party) values ($1, $2, $3, $4)
       on conflict (user_id, quest_id) do update
-        set best_score = greatest(user_score_challenge_best.best_score, excluded.best_score), updated_at = now()
-    "#, &[&session.user_id, &params.quest_id, &score]).await.context("failed to save arena score")?;
+        set best_score = greatest(user_score_challenge_best.best_score, excluded.best_score),
+            -- A best from before the teams were saved takes the first team used afterwards
+            party = case when excluded.best_score >= user_score_challenge_best.best_score
+                      then coalesce(excluded.party, user_score_challenge_best.party)
+                      else coalesce(user_score_challenge_best.party, excluded.party) end,
+            updated_at = now()
+    "#, &[&session.user_id, &params.quest_id, &score, &party]).await.context("failed to save arena score")?;
     let after = load_arena(&transaction, session.user_id, score_challenge_id).await?;
 
     // Participation reward (Arena Medals), then the score rewards reached for the first time
