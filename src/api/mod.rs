@@ -34,6 +34,7 @@ pub mod login_bonus;
 pub mod maintenance_check;
 pub mod master_all;
 pub mod master_list;
+pub mod material_source;
 pub mod mission;
 pub mod mission_progress;
 pub mod notice;
