@@ -358,22 +358,21 @@ pub async fn hunting_quest_list_by_item(
 ) -> impl IntoHandlerResponse {
   let client = state.get_database_client().await?;
   let progress = load_progress(&client, session.user_id).await?;
-  let sources = crate::api::material_source::find(&progress, Some(params.item_type), params.item_id, Utc::now());
-  debug!(?params, hunting = sources.hunting.len(), exchanges = ?sources.exchanges, "where to get item");
+  let now = Utc::now();
+  let sources = crate::api::material_source::find(&progress, Some(params.item_type), params.item_id, now);
+  let dungeon = crate::api::dungeon::material_progress(&client, session.user_id).await?;
+  let other = crate::api::material_source::find_other(&progress, &dungeon, Some(params.item_type), params.item_id, now);
+  debug!(?params, hunting = sources.hunting.len(), exchanges = ?sources.exchanges, ?other, "where to get item");
 
   Ok(Unsigned(HuntingQuestListByItemResponse {
     huntingquests: sources.hunting.iter().map(HuntingQuest::from).collect(),
     eventboxgachas: vec![],
     exchanges: sources.exchanges,
-    expedition: 0,
-    scorechallenge: 0,
-    scorechallenge_ex: 0,
-    dungeon: DungeonAreaMaterialInfoResponseDto {
-      area_ids: vec![],
-      unlocked_area_ids: vec![],
-      challenging_area_id: 0,
-    },
-    fame_quest: vec![],
+    expedition: other.expedition as i32,
+    scorechallenge: other.scorechallenge as i32,
+    scorechallenge_ex: other.scorechallenge_ex as i32,
+    dungeon: DungeonAreaMaterialInfoResponseDto::from(&other),
+    fame_quest: FameQuestMaterialInfoResponseDto::list(&other),
   }))
 }
 

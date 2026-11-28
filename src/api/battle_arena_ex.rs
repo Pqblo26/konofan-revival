@@ -46,7 +46,7 @@ fn param(body: &HashMap<String, String>, keys: &[&str]) -> Option<i64> {
 }
 
 /// The season open now: (scorechallenge_ex_id, score_type_id). Only one is opened by the master patch.
-fn current_season() -> Option<(i32, i64)> {
+pub(crate) fn current_season() -> Option<(i32, i64)> {
   let now = Utc::now();
   get_master_manager()
     .get_master("scorechallenge_ex")

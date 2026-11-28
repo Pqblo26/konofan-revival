@@ -146,3 +146,190 @@ pub fn find(progress: &ProgressMap, item_type: Option<i32>, item_id: i64, now: D
     exchanges: exchanges_giving(item_type, item_id, now),
   }
 }
+
+/// A Fame Quest stage that drops the material.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FameSource {
+  pub stage_id: i32,
+  /// The stage's area is open and the account's Fame Rank reaches it
+  pub is_challengeable: bool,
+}
+
+/// The other places of "where to get it": Jobs, Battle Arena, Arena EX, the open dungeon and
+/// Fame Quests. Event box gachas are not served, so they are never listed.
+#[derive(Debug, Default)]
+pub struct OtherSources {
+  pub expedition: bool,
+  pub scorechallenge: bool,
+  pub scorechallenge_ex: bool,
+  pub dungeon_area_ids: Vec<i32>,
+  pub dungeon_unlocked_area_ids: Vec<i32>,
+  pub dungeon_challenging_area_id: i32,
+  pub fame: Vec<FameSource>,
+}
+
+/// Dungeon state of the player: open dungeon, clear rank by area, area in progress (0 = none).
+pub type DungeonProgress = (i32, std::collections::HashMap<i32, i32>, i32);
+
+fn pack_gives(pack_id: &str, item_type: Option<i32>, item_id: i64) -> bool {
+  get_pack(pack_id).is_some_and(|pack| {
+    pack_contents(pack)
+      .iter()
+      .any(|&(kind, id, _)| id == item_id && item_type.is_none_or(|item_type| kind == item_type))
+  })
+}
+
+fn row_gives(row: &Value, type_key: &str, id_key: &str, item_type: Option<i32>, item_id: i64) -> bool {
+  let kind = int(row, type_key);
+  kind != 0
+    && row[id_key].as_str().and_then(|value| value.parse::<i64>().ok()) == Some(item_id)
+    && item_type.is_none_or(|item_type| kind == item_type)
+}
+
+/// Jobs roll their `lv1` drops (see expedition.rs).
+fn expedition_gives(item_type: Option<i32>, item_id: i64) -> bool {
+  let masters = get_master_manager();
+  let enabled = masters
+    .get_master("expedition")
+    .iter()
+    .filter(|row| row["enable"].as_str() == Some("1"))
+    .map(|row| int(row, "expedition_id"))
+    .collect::<Vec<_>>();
+  masters.get_master("expedition_drop").iter().any(|row| {
+    enabled.contains(&int(row, "expedition_id"))
+      && int(row, "lv1_weight") > 0
+      && row_gives(row, "lv1_item_type", "lv1_item_id", item_type, item_id)
+  })
+}
+
+/// The arena shown now: its stage packs (Arena Medals) and its score milestones.
+fn arena_gives(item_type: Option<i32>, item_id: i64, now: DateTime<Utc>) -> bool {
+  let arena = crate::api::battle_arena::current_score_challenge(now);
+  if arena == 0 {
+    return false;
+  }
+  let masters = get_master_manager();
+  let stage_packs = masters
+    .get_master("scorechallenge_stage")
+    .iter()
+    .filter(|row| int(row, "scorechallenge_id") == arena)
+    .filter_map(|row| row["pack_id"].as_str());
+  let milestone_packs = masters
+    .get_master("scorechallenge_reward_achievement")
+    .iter()
+    .filter(|row| int(row, "scorechallenge_id") == arena)
+    .filter_map(|row| row["pack_id"].as_str());
+  stage_packs.chain(milestone_packs).any(|pack| pack_gives(pack, item_type, item_id))
+}
+
+/// The open Arena EX season: the battle packs of its score ranks and its milestones.
+fn arena_ex_gives(item_type: Option<i32>, item_id: i64) -> bool {
+  let Some((season, score_type)) = crate::api::battle_arena_ex::current_season() else {
+    return false;
+  };
+  let masters = get_master_manager();
+  let score_ids = masters
+    .get_master("scorechallenge_ex_score")
+    .iter()
+    .filter(|row| int(row, "score_type_id") as i64 == score_type)
+    .map(|row| int(row, "score_id"))
+    .collect::<Vec<_>>();
+  let battle_packs = masters
+    .get_master("scorechallenge_ex_score_reward")
+    .iter()
+    .filter(|row| score_ids.contains(&int(row, "score_id")))
+    .filter_map(|row| row["pack_id"].as_str());
+  let milestone_packs = masters
+    .get_master("scorechallenge_ex_reward_achievement")
+    .iter()
+    .filter(|row| int(row, "scorechallenge_ex_id") == season)
+    .filter_map(|row| row["pack_id"].as_str());
+  battle_packs.chain(milestone_packs).any(|pack| pack_gives(pack, item_type, item_id))
+}
+
+/// Areas of the open dungeon whose floors or clear rank packs give the item.
+fn dungeon_areas_giving(item_type: Option<i32>, item_id: i64, dungeon_id: i32) -> Vec<Value> {
+  let masters = get_master_manager();
+  let stage_rewards = masters.get_master("dungeon_stage_item_reward");
+  let stages = masters.get_master("dungeon_stage");
+  let clear_ranks = masters.get_master("dungeon_clear_rank");
+  masters
+    .get_master("dungeon_area")
+    .iter()
+    .filter(|area| int(area, "dungeon_id") == dungeon_id)
+    .filter(|area| {
+      let area_id = int(area, "id");
+      let from_floors = stages.iter().filter(|stage| int(stage, "area_id") == area_id).any(|stage| {
+        let stage_id = int(stage, "id");
+        stage_rewards
+          .iter()
+          .find(|reward| int(reward, "id") == stage_id)
+          .is_some_and(|reward| {
+            (1..=7).any(|n| row_gives(reward, &format!("item_type{n}"), &format!("item_id{n}"), item_type, item_id))
+          })
+      });
+      let from_clear_rank = clear_ranks
+        .iter()
+        .filter(|row| row["clear_rank_group"].as_str() == area["clear_rank_group"].as_str())
+        .filter_map(|row| row["pack_id"].as_str())
+        .any(|pack| pack_gives(pack, item_type, item_id));
+      from_floors || from_clear_rank
+    })
+    .cloned()
+    .collect()
+}
+
+/// Fame Quest stages that drop the item, challengeable when their area is open and the Fame Rank
+/// reaches the area's rank.
+fn fame_stages_giving(progress: &ProgressMap, item_type: Option<i32>, item_id: i64, now: DateTime<Utc>) -> Vec<FameSource> {
+  let fame_rank = crate::api::fame::fame_rank_from_progress(progress, now);
+  let areas = get_master_manager().get_master("fame_quest_area");
+  stages_of_kind(StageKind::Fame)
+    .into_iter()
+    .filter(|stage| drops(stage, item_type, item_id))
+    .map(|stage| {
+      let open = areas.iter().find(|area| int(area, "id") == stage.area_id).is_some_and(|area| {
+        int(area, "quest_rank_id") <= fame_rank
+          && in_date_window(
+            area["unlock_date"].as_str().unwrap_or("0"),
+            area["unlock_date_end"].as_str().unwrap_or("0"),
+            now,
+          )
+      });
+      FameSource {
+        stage_id: stage.id,
+        is_challengeable: open,
+      }
+    })
+    .collect()
+}
+
+pub fn find_other(
+  progress: &ProgressMap,
+  dungeon: &DungeonProgress,
+  item_type: Option<i32>,
+  item_id: i64,
+  now: DateTime<Utc>,
+) -> OtherSources {
+  let (dungeon_id, clears, challenging) = dungeon;
+  let areas = dungeon_areas_giving(item_type, item_id, *dungeon_id);
+  let area_ids = areas.iter().map(|area| int(area, "id")).collect::<Vec<_>>();
+  let unlocked = areas
+    .iter()
+    .filter(|area| {
+      let unlock_id = int(area, "unlock_id");
+      unlock_id == 0 || clears.contains_key(&unlock_id)
+    })
+    .map(|area| int(area, "id"))
+    .collect();
+
+  OtherSources {
+    expedition: expedition_gives(item_type, item_id),
+    scorechallenge: arena_gives(item_type, item_id, now),
+    scorechallenge_ex: arena_ex_gives(item_type, item_id),
+    dungeon_challenging_area_id: if area_ids.contains(challenging) { *challenging } else { 0 },
+    dungeon_area_ids: area_ids,
+    dungeon_unlocked_area_ids: unlocked,
+    fame: fame_stages_giving(progress, item_type, item_id, now),
+  }
+}

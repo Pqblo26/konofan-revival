@@ -152,6 +152,10 @@ Fase 3–4 (redirigir el cliente y servidor mínimo). El 2026-11-12 quedó monta
   - **«Dónde conseguirlo»** de los materiales (`blacksmithquestlist` en la herrería y `huntingquest_list_by_item` en la ficha del objeto): antes listaba todas las fases con coronas y estado inventados y canjes de ejemplo. Ahora sale de `src/api/material_source.rs`: fases de Main desbloqueadas, Free Quests desbloqueadas de las zonas abiertas hoy, fases de los eventos activos, con coronas, estado e intentos de hoy reales, y los canjes abiertos cuyo lote da el objeto.
   - **Delete Account** (Menu): desenlaza todos los dispositivos de la cuenta, así que el siguiente inicio crea una nueva; los datos no se borran (se recupera con su Transfer ID o volviendo a meter el token en `user_devices`, que queda en el registro).
   - Avisos falsos quitados del registro: `gacha_rate` y `party_change_assist` ya funcionaban; `idlink_confirm_google`, `advertisement_reward_status`, `mission_home` y las compras de Google pasan a `debug` porque no hay nada que hacer en local.
+- **Pantalla de probabilidades y más «dónde conseguirlo»** (PR #98, 28/11, apilado sobre #94; sin migración):
+  - `gacharate` sale del mismo grupo que usan las tiradas: `gacha.rates` sin los personajes que no existen en el maestro o, si el banner no tiene filas, todos los de 2★ o más con el mismo peso (lo que hace la tirada en ese caso). Cada porcentaje es peso ÷ total, así que si se editan las filas a mano y no suman 100 la pantalla enseña lo que de verdad sale. Personajes y rarezas se redondean para sumar justo 100 %. La tabla de la 10.ª tirada agrupa bien por rareza (antes podía meter un personaje en la rareza de otro con el mismo porcentaje). Los lotes de regalo (`gacha.bonus_rates`) no se listan porque las tiradas todavía no los dan.
+  - Unidades: por personaje, milésimas de punto (3,000 % = 3000); por rareza, centésimas (2,50 % = 250), como lo mandaba Axel. **Sin comprobar en el juego**: si en MuMu las rarezas salen 10 veces más pequeñas, cambiar `10_000` por `100_000` en `rate_lists` (src/api/gacha.rs).
+  - «Dónde conseguirlo» (`huntingquest_list_by_item` y `blacksmithquestlist`) añade, con datos del maestro y del jugador: zonas de la mazmorra abierta cuyos pisos o lotes de rango dan el objeto (desbloqueadas y en curso), fases de Fame Quest (jugables si la zona está abierta y el Fame Rank llega), Jobs (`expedition_drop` lv1), Battle Arena (lotes de fase y de puntuación de la arena actual) y Arena EX (lotes de rango y de hitos de la temporada abierta). Las cajas de evento (`eventboxgachas`) siguen vacías porque el servidor no las tiene.
 
 ## Qué falta
 
@@ -193,6 +197,6 @@ Otros stubs vistos en el registro: misiones (`mission_home`; `mission_list` ya e
 ## Siguientes pasos
 
 1. Pablo: seguir la guía de instalación y llegar al menú principal en MuMu.
-2. Probar una tirada en un banner con probabilidades importadas y revisar el log `gacha draw`.
+2. Probar una tirada en un banner con probabilidades importadas y revisar el log `gacha draw`. En MuMu: Recruit → Rates de un banner (las rarezas deben sumar 100 %) y la ficha de un material → «Where to get» (mazmorra, Fame, Jobs, Arena).
 3. ~~Pasar los banners de `gacha_info()` a la base de datos.~~ Hecho (#64, `gacha.banners`).
 4. Editor de banners y probabilidades.

@@ -270,6 +270,36 @@ pub struct FameQuestMaterialInfoResponseDto {
   pub remaining_count: i32,
 }
 
+impl From<&crate::api::material_source::OtherSources> for DungeonAreaMaterialInfoResponseDto {
+  fn from(other: &crate::api::material_source::OtherSources) -> Self {
+    DungeonAreaMaterialInfoResponseDto {
+      area_ids: other.dungeon_area_ids.clone(),
+      unlocked_area_ids: other.dungeon_unlocked_area_ids.clone(),
+      challenging_area_id: other.dungeon_challenging_area_id,
+    }
+  }
+}
+
+impl FameQuestMaterialInfoResponseDto {
+  /// Same release conditions and daily count as the Fame Quest stage list (quest_fame.rs).
+  pub fn list(other: &crate::api::material_source::OtherSources) -> Vec<Self> {
+    other
+      .fame
+      .iter()
+      .map(|stage| FameQuestMaterialInfoResponseDto {
+        stage_id: stage.stage_id,
+        is_challengeable: stage.is_challengeable,
+        release_condition: FameQuestReleaseConditionInfo {
+          key_quest: 2,
+          story: 2,
+          event_story: 2,
+        },
+        remaining_count: 1,
+      })
+      .collect()
+  }
+}
+
 // body={"item_id": "12211"}
 #[derive(Debug, Deserialize)]
 pub struct BlacksmithQuestListRequest {
@@ -283,7 +313,10 @@ pub async fn blacksmith_quest_list(
 ) -> impl IntoHandlerResponse {
   let client = state.get_database_client().await?;
   let progress = crate::api::quest::progress::load_progress(&client, session.user_id).await?;
-  let sources = crate::api::material_source::find(&progress, None, params.item_id, chrono::Utc::now());
+  let now = chrono::Utc::now();
+  let sources = crate::api::material_source::find(&progress, None, params.item_id, now);
+  let dungeon = crate::api::dungeon::material_progress(&client, session.user_id).await?;
+  let other = crate::api::material_source::find_other(&progress, &dungeon, None, params.item_id, now);
 
   Ok(Unsigned(BlacksmithQuestList {
     quests: sources
@@ -312,15 +345,11 @@ pub async fn blacksmith_quest_list(
       .collect(),
     eventboxgachas: vec![],
     exchanges: sources.exchanges,
-    expedition: 0,
-    scorechallenge: 0,
-    scorechallenge_ex: 0,
+    expedition: other.expedition as i32,
+    scorechallenge: other.scorechallenge as i32,
+    scorechallenge_ex: other.scorechallenge_ex as i32,
     character_enhance: 0,
-    dungeon: DungeonAreaMaterialInfoResponseDto {
-      area_ids: vec![],
-      unlocked_area_ids: vec![],
-      challenging_area_id: 0,
-    },
-    fame_quest: vec![],
+    dungeon: DungeonAreaMaterialInfoResponseDto::from(&other),
+    fame_quest: FameQuestMaterialInfoResponseDto::list(&other),
   }))
 }
