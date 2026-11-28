@@ -24,6 +24,7 @@ pub mod fame;
 pub mod expedition;
 pub mod friend;
 pub mod gacha;
+pub mod gacha_bonus;
 pub mod item_use;
 pub mod home;
 pub mod idlink_confirm_google;

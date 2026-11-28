@@ -295,7 +295,10 @@ async fn listed_banners(client: &tokio_postgres::Client) -> anyhow::Result<Vec<G
 
 pub async fn gacha_info(state: Arc<AppState>) -> impl IntoHandlerResponse {
   let client = state.get_database_client().await?;
-  let banners = listed_banners(&client).await?;
+  let mut banners = listed_banners(&client).await?;
+  for banner in &mut banners {
+    banner.random_bonus = crate::api::gacha_bonus::info_random_bonus(&**client, banner.gacha_id).await?;
+  }
   info!(count = banners.len(), "gacha banners listed");
   let mut response: CallResponse<dyn CallCustom> = CallResponse::new_success(Box::new(GachaInfo { gacha: banners }));
   // response.time = Some(1723059410); // 7 Aug 2024
@@ -558,13 +561,17 @@ async fn gacha_impl(
     })
     .collect::<BTreeMap<_, _>>();
 
+  // Gift pack of the button ("set items"), see [crate::api::gacha_bonus]
+  let (bonus_info, bonus_remote) =
+    crate::api::gacha_bonus::give_bonus(&transaction, session.user_id, gacha_id, button).await.unwrap();
+
   let mut response: CallResponse<dyn CallCustom> = CallResponse::new_success(Box::new(GachaResult {
     gacha_id,
     goods: members
       .iter()
       .map(|member| GachaGood::new(RemoteDataItemType::Member.into(), member.id as i64, 1, true))
       .collect::<Vec<_>>(),
-    bonus_info: None,
+    bonus_info,
     bonus_step: None,
   }));
 
@@ -612,6 +619,8 @@ async fn gacha_impl(
 
   transaction.commit().await.unwrap();
   response.remote.extend(paid_remote);
+  // After the payment: its wallet already includes the price
+  response.remote.extend(bonus_remote);
 
   // Fixed very old bug back from commit [baa1fae0],
   // this was intended to be notification data and not remote data.
@@ -849,7 +858,7 @@ pub fn build_gacha_rate(gacha_id: i32, entries: &[RateEntry]) -> GachaRate {
     limitrate,
     rarerate,
     limitrarerate,
-    // Draws do not give the bonus packs of `gacha.bonus_rates` yet, so the screen does not list them
+    // Filled by [gacha_rate] from `gacha.bonus_rates` (see [crate::api::gacha_bonus::rates_screen])
     bonus_per_draw_count: 10,
     bonusrate: vec![],
   }
@@ -918,7 +927,8 @@ async fn load_rate_entries(client: &tokio_postgres::Client, gacha_id: i32) -> an
 pub async fn gacha_rate(state: Arc<AppState>, Params(params): Params<GachaRateRequest>) -> impl IntoHandlerResponse {
   let client = state.get_database_client().await?;
   let entries = load_rate_entries(&client, params.gacha_id).await?;
-  let rates = build_gacha_rate(params.gacha_id, &entries);
+  let mut rates = build_gacha_rate(params.gacha_id, &entries);
+  (rates.bonus_per_draw_count, rates.bonusrate) = crate::api::gacha_bonus::rates_screen(&**client, params.gacha_id).await?;
   debug!(
     gacha_id = params.gacha_id,
     members = rates.rate.len(),
