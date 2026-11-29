@@ -52,11 +52,6 @@ fn seen_counter(panel_group_id: i32) -> String {
   format!("panel_seen_{panel_group_id}")
 }
 
-/// Panels whose banner (`panel_mission_small_banner_<id>`) is not in the client's asset catalog
-/// (bundles 4.11.6): they showed as a pink box, so they are left out, and their dates are not
-/// moved to now in `master_all` (the client hides panels out of their period).
-pub const PANELS_WITHOUT_BANNER: &[i32] = &[20021, 21021, 21041, 21051, 21071];
-
 /// `config/panels.toml`: which panels are open.
 #[derive(Debug, Deserialize)]
 struct PanelConfig {
@@ -141,7 +136,7 @@ pub fn open_panel_ids() -> &'static [i32] {
       panels_open_during(&periods, &groups)
     };
     ids.extend(config.extra.iter().copied());
-    ids.retain(|id| !config.ocultar.contains(id) && !PANELS_WITHOUT_BANNER.contains(id));
+    ids.retain(|id| !config.ocultar.contains(id));
     ids.sort_unstable();
     ids.dedup();
     info!(mode = %config.modo, ?ids, "open panels");
