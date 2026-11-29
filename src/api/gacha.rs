@@ -729,8 +729,8 @@ pub async fn gacha_rate_assist(
   let to_rate = |probability: Decimal| (probability * Decimal::from(1000)).round().to_i32().unwrap_or(0);
   let rate_row = |id: i64, probability: Decimal| GachaRateRate {
     rarity: rarity(id),
-    // The client looks assists up by their level 1 assist_details id
-    member_id: crate::api::assist::details_id(id, 1),
+    // Assist id: the client looks assists up in AssistMaster
+    member_id: id,
     rate: to_rate(probability),
     is_rate_up: false,
     is_details_visible: rarity(id) >= 4,
@@ -859,7 +859,7 @@ async fn assist_gacha(
       tracing::error!(?error, gacha_id, amount, "assist gacha failed");
       Unsigned(CallResponse::new_custom(
         crate::call::STATUS_ERROR,
-        Box::new(GachaResult { gacha_id, goods: vec![], bonus_info: None, bonus_step: None }),
+        Box::new(GachaAssistResult { gacha_id, goods: vec![] }),
       ))
     }
   }
@@ -896,7 +896,7 @@ async fn assist_gacha_impl(
     warn!(gacha_id, amount, owned, "not enough Assist Recruit Tickets");
     return Ok(CallResponse::new_custom(
       crate::call::STATUS_QUARTZ_NOT_ENOUGH,
-      Box::new(GachaResult { gacha_id, goods: vec![], bonus_info: None, bonus_step: None }),
+      Box::new(GachaAssistResult { gacha_id, goods: vec![] }),
     ));
   }
   let update = UpdateItemCountBy::new(&transaction).await?;
@@ -917,19 +917,15 @@ async fn assist_gacha_impl(
   for assist_id in drawn {
     let (grant, granted) = crate::api::assist::grant_assist(&transaction, session.user_id, assist_id).await?;
     use crate::api::assist::AssistGrant;
-    let (details, is_new) = match grant {
-      AssistGrant::New(owned) => (owned.details_id(), true),
-      AssistGrant::LevelUp(owned) => (owned.details_id(), false),
-      AssistGrant::Medals(count) => {
-        medals += count;
-        let max = crate::api::assist::assists().get(&assist_id).map(|assist| assist.max_level).unwrap_or(1);
-        (crate::api::assist::details_id(assist_id, max), false)
-      }
-    };
-    goods.push(GachaGood::new(assist_type, details, 1, is_new));
+    let is_new = matches!(grant, AssistGrant::New(_));
+    if let AssistGrant::Medals(count) = grant {
+      medals += count;
+    }
+    // The client looks the assist up in AssistMaster and works out the level itself
+    goods.push(GachaAssistGood { item_type: assist_type, item_id: assist_id, item_num: 1, is_new });
     remote.extend(granted);
     transaction
-      .execute(&log_statement, &[&session.user_id, &(gacha_id as i64), &assist_type, &details])
+      .execute(&log_statement, &[&session.user_id, &(gacha_id as i64), &assist_type, &assist_id])
       .await
       .context("failed to log assist draw")?;
   }
@@ -937,23 +933,52 @@ async fn assist_gacha_impl(
   info!(gacha_id, ?goods, medals, "assist gacha result");
 
   let mut response: CallResponse<dyn CallCustom> =
-    CallResponse::new_success(Box::new(GachaResult { gacha_id, goods, bonus_info: None, bonus_step: None }));
+    CallResponse::new_success(Box::new(GachaAssistResult { gacha_id, goods }));
   response.remote.extend(remote);
   response.remote.extend(paid);
   Ok(response)
 }
 
-/// Assist Recruit draw under a method name of its own. The name and body are not known yet
-/// (only `gacharate_assist` and `gacha_assist_log` are): the body is logged, the gacha is taken
-/// from `gacha_id` and the number of draws from the first count-like field (1 if none).
-pub async fn gacha_assist(state: Arc<AppState>, session: Arc<Session>, request: crate::api::ApiRequest) -> impl IntoHandlerResponse {
-  info!(body = ?request.body, "assist gacha request");
-  let gacha_id: i32 = request.body.get("gacha_id").and_then(|value| value.parse().ok()).unwrap_or(500007);
-  let amount = ["drawcount", "draw_count", "count", "num", "amount"]
-    .iter()
-    .find_map(|key| request.body.get(*key)?.parse::<usize>().ok())
-    .unwrap_or(1);
-  assist_gacha(state, session, gacha_id, amount).await
+// See [Wonder_Api_GachaAssistResponseDto_Fields] and [Wonder_Api_GachaAssistChainResponseDto_Fields]
+#[derive(Debug, Serialize)]
+pub struct GachaAssistResult {
+  pub gacha_id: i32,
+  pub goods: Vec<GachaAssistGood>,
+}
+
+impl CallCustom for GachaAssistResult {}
+
+// See [Wonder_Api_GachaAssistGoodsResponseDto_Fields]: unlike the member Recruit, with underscores
+#[derive(Debug, Serialize)]
+pub struct GachaAssistGood {
+  pub item_type: i32,
+  pub item_id: i64,
+  pub item_num: i32,
+  #[serde(with = "crate::bool_as_int")]
+  pub is_new: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GachaAssistRequest {
+  pub gacha_id: i32,
+}
+
+/// Assist Recruit "Use x1" (seen in the game: `gacha_assist` with `gacha_id`).
+pub async fn gacha_assist(
+  state: Arc<AppState>,
+  session: Arc<Session>,
+  Params(params): Params<GachaAssistRequest>,
+) -> impl IntoHandlerResponse {
+  assist_gacha(state, session, params.gacha_id, 1).await
+}
+
+/// Assist Recruit "Use x10" (seen in the game: `gacha_assist_chain` with `gacha_id`).
+pub async fn gacha_assist_chain(
+  state: Arc<AppState>,
+  session: Arc<Session>,
+  Params(params): Params<GachaAssistRequest>,
+) -> impl IntoHandlerResponse {
+  assist_gacha(state, session, params.gacha_id, 10).await
 }
 
 // See [Wonder_Api_GachaAssistLogResponseDto_Fields]
@@ -1205,7 +1230,11 @@ async fn draw_log(state: &AppState, session: &Session, assists: bool) -> anyhow:
     .into_iter()
     .map(|row| GachaLogItem {
       item_type: row.get("item_type"),
-      item_id: row.get("item_id"),
+      // Assists by assist id; the first draws (28/11) were logged with their assist_details id
+      item_id: match (row.get::<_, i32>("item_type"), row.get::<_, i64>("item_id")) {
+        (item_type, id) if item_type == assist_type && id >= 100_000_000 => crate::api::assist::assist_of(id),
+        (_, id) => id,
+      },
       item_num: row.get("item_num"),
       time: row.get("time"),
       gacha_id: row.get::<_, i64>("gacha_id") as i32,

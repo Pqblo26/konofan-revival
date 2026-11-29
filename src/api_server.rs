@@ -126,10 +126,8 @@ async fn api_call(
     .handle("gacharate", gacha::gacha_rate)
     .handle("gacharate_assist", gacha::gacha_rate_assist)
     .handle("gacha_assist_log", gacha::gacha_assist_log)
-    // Assist Recruit draw: the real method name is not known yet, these are guesses (the others
-    // come through gachanormal/gachachain/gachaticket with an assist banner)
     .handle("gacha_assist", gacha::gacha_assist)
-    .handle("gachaassist", gacha::gacha_assist)
+    .handle("gacha_assist_chain", gacha::gacha_assist_chain)
     .handle("gachalog", gacha::gacha_log)
     .handle("root_box_check", root_check_box)
     .handle("maintenancecheck", maintenance_check::maintenance_check)
