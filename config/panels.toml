@@ -14,7 +14,10 @@
 modo = "eventos"
 
 # Abiertos siempre, además de los de arriba (ids de master/mission_panel_group.json).
-extra = []
+# Los 5 con banner propio (scripts/konofan/paneles-propios.py), abiertos para verlos. Ojo: menos
+# el 20021 (saludos), piden combates de eventos antiguos (21031, 21051, 21071, 23041) que hoy no se
+# pueden activar; quítalos si prefieres que esperen a su evento. Sin ejecutar ese script salen rosas.
+extra = [20021, 21021, 21041, 21051, 21071]
 
 # Cerrados siempre.
 ocultar = []
