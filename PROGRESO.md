@@ -151,6 +151,8 @@ Fase 3–4 (redirigir el cliente y servidor mínimo). El 2026-11-12 quedó monta
 
 ## Qué falta
 
+- **5 paneles sin banner** (20021, 21021, 21041, 21051, 21071): ocultos porque su `panel_mission_small_banner_<id>` no está en los catálogos 4.11.6 ni 4.11.2 del cliente. Pablo quiere recuperarlos: buscar los banners en clientes más antiguos o en la comunidad, o hacer uno propio y meterlo en un bundle; después, quitarlos de `PANELS_WITHOUT_BANNER` (`src/api/panel_mission.rs`).
+- **Paneles al ritmo del juego oficial** (decisión de Pablo, 29/11): ahora salen los 97 a la vez; la idea es abrirlos por calendario, como en el original.
 - El **+ de las gemas** se queda cargando: el juego espera a Google Play Billing y la petición nunca llega al servidor. Solo se arregla en el cliente; de momento, gemas por el buzón.
 - Sin comprobar en el juego: que el cliente acepte rango y experiencia absolutos tras el combate (se mandan como las monedas) y que las fases bloqueadas se oculten bien.
 - Battle Arena EX: probada en el juego (combates y Skip). El bono de defensa pesa mucho en la puntuación; quizá convenga escalarlo con los supervivientes. Los retos de mazmorra (`DungeonChallenge`) se compran pero no se gastan (intentos ilimitados).
