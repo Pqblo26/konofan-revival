@@ -334,6 +334,8 @@ pub struct PanelData {
   equipment: Vec<(i32, i32)>,
   /// Member id -> sum of the levels of its three skills
   skill_levels: HashMap<i64, i32>,
+  /// Assist id -> level of the assists owned
+  assists: HashMap<i64, i32>,
 }
 
 impl PanelData {
@@ -381,7 +383,13 @@ impl PanelData {
       group by member_id
     "#, &[&user_id]).await.context("failed to read member skills")?
       .iter().map(|row| (row.get(0), row.get(1))).collect();
+    let assists = crate::api::assist::load_owned(client, user_id)
+      .await?
+      .into_iter()
+      .map(|assist| (assist.assist_id, assist.level))
+      .collect();
     Ok(PanelData {
+      assists,
       friends,
       enhance_released,
       fame_ranks,
@@ -553,8 +561,9 @@ pub fn panel_progress(state: &MissionState, data: &PanelData, mission: &Value) -
       .any(|(stage, progress)| progress.clear_count > 0 && fame_area_rank(stage.area_id) >= x)
       as i32,
     "panel_collect_count_skill_pa_fame" => data.fame_traits,
-    // Not kept: who was in the party or used a Super against a boss, and assists (their gacha is
-    // a stub)
+    "panel_collect_assist_unique" => data.assists.contains_key(&(x as i64)) as i32,
+    "panel_assist_skilllv_unique" => data.assists.get(&(x as i64)).copied().unwrap_or(0),
+    // Not kept: who was in the party or used a Super against a boss
     rule => {
       tracing::debug!(rule, "panel mission rule not counted");
       0

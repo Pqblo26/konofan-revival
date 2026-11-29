@@ -163,10 +163,28 @@ pub async fn grant_items(
       Grant::Equipment => {
         remote.extend(grant_equipment(transaction, user_id, kind, item_id, item_num).await?);
       }
+      Grant::Assist => {
+        remote.extend(grant_assist_copies(transaction, user_id, item_id, item_num).await?);
+      }
       Grant::Unsupported => {
         warn!(?item_type, ?item_id, ?item_num, "reward type not supported yet, not given");
       }
     }
+  }
+  Ok(remote)
+}
+
+/// Gives [num] copies of an assist, named by its assist id or an `assist_details` id.
+pub async fn grant_assist_copies(
+  transaction: &deadpool_postgres::Transaction<'_>,
+  user_id: UserId,
+  id: i64,
+  num: i32,
+) -> anyhow::Result<Vec<RemoteData>> {
+  let assist_id = if id >= 100_000_000 { crate::api::assist::assist_of(id) } else { id };
+  let mut remote = Vec::new();
+  for _ in 0..num.max(1) {
+    remote.extend(crate::api::assist::grant_assist(transaction, user_id, assist_id).await?.1);
   }
   Ok(remote)
 }

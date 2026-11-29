@@ -290,6 +290,14 @@ pub async fn get_login_remote_data(state: &AppState, session: &Session) -> Vec<R
       .collect::<Vec<_>>()
   };
 
+  // An unreadable assist list must not break the login
+  let assists = crate::api::assist::owned_assists_remote(&client, session.user_id)
+    .await
+    .unwrap_or_else(|error| {
+      tracing::warn!(?error, "failed to load assists, none sent");
+      Vec::new()
+    });
+
   // Player rank (user_progress) is read first: it sets the maximum stamina
   let progress = PlayerProgress::load(&client, session.user_id).await.unwrap();
   // Currencies and stamina are stored in user_wallet
@@ -483,7 +491,7 @@ pub async fn get_login_remote_data(state: &AppState, session: &Session) -> Vec<R
     .chain(backgrounds)
     .chain(items)
     .chain(weapons)
-    .chain(crate::api::assist::all_assists())
+    .chain(assists)
     .collect::<Vec<_>>()
 }
 

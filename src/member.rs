@@ -575,6 +575,7 @@ impl<'a> FetchUserParties<'a> {
           up.party_id,
           up.name,
           up.assist_id,
+          up.sub_assist_ids,
           up.trait_id,
           upf.form_id,
           upf.main_member_id,
@@ -616,6 +617,7 @@ impl<'a> FetchUserParty<'a> {
           up.party_id,
           up.name,
           up.assist_id,
+          up.sub_assist_ids,
           up.trait_id,
           upf.form_id,
           upf.main_member_id,
@@ -679,6 +681,7 @@ pub fn materialize_party_rows(rows: Vec<Row>) -> Vec<Party> {
       // Hack because of JOIN, I guess
       let form_one = &forms[0];
       let assist_id: i64 = form_one.get("assist_id");
+      let sub_assist_ids: Vec<i64> = form_one.get("sub_assist_ids");
       let trait_id: i64 = form_one.get("trait_id");
 
       let forms = forms
@@ -720,7 +723,7 @@ pub fn materialize_party_rows(rows: Vec<Row>) -> Vec<Party> {
         party_forms: forms,
         party_no: party_id,
         assist: assist_id,
-        sub_assists: vec![],
+        sub_assists: sub_assist_ids,
         party_passive_skill: PartyPassiveSkillInfo {
           skill_id: trait_id,
           user_member_id: 0,
