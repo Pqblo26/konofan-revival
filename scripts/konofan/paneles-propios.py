@@ -16,8 +16,10 @@ el banner pequeño y el grande; `<id>_small.png` y `<id>_large.png`, si están, 
 al centro y se escalan al tamaño del banner original (pequeño 824x124).
 
 Uso (en WSL, con el servidor parado o no: solo escribe ficheros nuevos):
-  python3 -m pip install --user UnityPy Pillow
-  python3 scripts/konofan/paneles-propios.py --recursos /srv/konofd --imagenes ~/paneles-propios
+  (Ubuntu 24.04 no deja pip --user fuera de un venv)
+  sudo apt install python3-venv && python3 -m venv ~/.venvs/konofan
+  ~/.venvs/konofan/bin/pip install UnityPy==1.25.4 Pillow
+  ~/.venvs/konofan/bin/python scripts/konofan/paneles-propios.py --recursos /srv/konofd --imagenes ~/paneles-propios
 Después, reiniciar el servidor no hace falta: el cliente ve el catálogo nuevo al entrar (cambia
 el .hash). Para deshacerlo: borrar <recursos>/propios/bundles.
 """
@@ -120,16 +122,18 @@ class Catalogo:
     """Clave nueva que apunta a las mismas entradas que otra."""
     self.nueva_clave(clave, list(self.cubos[self.indice[destino]][1]))
 
-  def anadir_bundle(self, plantilla_clave, nombre_bundle, tamano, rutas_assets, claves_assets):
-    """Añade un bundle nuevo (copiando la forma de las entradas de la plantilla) y sus assets."""
+  def anadir_bundle(self, plantilla_clave, nombre_bundle, nombre_interno, tamano, rutas_assets, claves_assets):
+    """Añade un bundle nuevo (copiando la forma de las entradas de la plantilla) y sus assets.
+
+    nombre_bundle: m_Hash y nombre del fichero; nombre_interno: m_BundleName (el nombre del
+    AssetBundle dentro del fichero, sin «.bundle»), igual que en los bundles del juego."""
     plantilla_assets = self.entradas_de(plantilla_clave)
     plantilla_bundle = self.entradas[self.cubos[plantilla_assets[0][2]][1][0]]
     cabecera, opciones = self.opciones_bundle(plantilla_bundle)
-    hash_bundle = nombre_bundle
     opciones.update({
-      "m_Hash": hash_bundle,
+      "m_Hash": nombre_bundle,
       "m_Crc": 0,  # sin comprobación de CRC
-      "m_BundleName": hashlib.md5(f"propio-{nombre_bundle}".encode()).hexdigest(),
+      "m_BundleName": nombre_interno,
       "m_BundleSize": tamano,
       "m_UseCrcForCachedBundles": False,
     })
@@ -187,13 +191,18 @@ def ajustar(imagen, ancho, alto):
   return imagen.resize((ancho, alto), Image.Resampling.LANCZOS)
 
 
+def nombre_interno(clave):
+  """m_BundleName del bundle propio de una clave (32 hex, como los del juego)."""
+  return hashlib.md5(f"propio-{clave}".encode()).hexdigest()
+
+
 def crear_bundle(plantilla, nombre_viejo, nombre_nuevo, imagen):
   """Copia del bundle de plantilla con otra imagen y los nombres cambiados."""
   import UnityPy
   from UnityPy.enums import TextureFormat
   env = UnityPy.load(str(plantilla))
   bundle = env.file
-  cab_nuevo = "CAB-" + hashlib.md5(f"propio-{nombre_nuevo}".encode()).hexdigest()
+  cab_nuevo = "CAB-" + hashlib.md5(f"propio-cab-{nombre_nuevo}".encode()).hexdigest()
   for obj in env.objects:
     tipo = obj.type.name
     datos = obj.read()
@@ -205,9 +214,10 @@ def crear_bundle(plantilla, nombre_viejo, nombre_nuevo, imagen):
       datos.m_Name = nombre_nuevo
       datos.save()
     elif tipo == "AssetBundle":
-      datos.m_Name = cab_nuevo.lower()
+      # En los bundles del juego se llama como su m_BundleName del catálogo + «.bundle»
+      datos.m_Name = f"{nombre_interno(nombre_nuevo)}.bundle"
       if getattr(datos, "m_AssetBundleName", None):
-        datos.m_AssetBundleName = cab_nuevo.lower()
+        datos.m_AssetBundleName = datos.m_Name
       datos.m_Container = [(ruta.replace(nombre_viejo, nombre_nuevo), info) for ruta, info in datos.m_Container]
       datos.save()
   # Nombre interno (CAB-...) distinto del original: Unity no carga dos bundles con el mismo.
@@ -218,7 +228,8 @@ def crear_bundle(plantilla, nombre_viejo, nombre_nuevo, imagen):
     nuevo = cab_nuevo + nombre[len(nombre.split(".")[0]):] if nombre.startswith("CAB-") else nombre
     archivos[nuevo] = f
   bundle.files = archivos
-  return bundle.save(packer="lz4")
+  # Mismo formato que los del juego (LZ4HC, bloques tras la cabecera, alineados a 16)
+  return bundle.save(packer="original")
 
 
 def ruta_asset(catalogo, clave):
@@ -263,7 +274,7 @@ def main():
         nombre = hashlib.md5(datos).hexdigest()
         (destino / f"{nombre}.bundle").write_bytes(datos)
         ruta = ruta_asset(catalogo, clave_plantilla).replace(clave_plantilla, clave)
-        catalogo.anadir_bundle(clave_plantilla, nombre, len(datos), [ruta], [clave])
+        catalogo.anadir_bundle(clave_plantilla, nombre, nombre_interno(clave), len(datos), [ruta], [clave])
         print(f"  {clave}: {imagen.name} -> {nombre}.bundle ({len(datos)} bytes)")
     for clave, destino_clave in FONDOS.items():
       if clave not in catalogo.indice:
