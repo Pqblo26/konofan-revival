@@ -805,7 +805,7 @@ pub async fn party_change_assist(
   session: Arc<Session>,
   Params(params): Params<PartyChangeAssistRequest>,
 ) -> impl IntoHandlerResponse {
-  // Only the main assist is saved: sub assists are not used by the global version
+  // Main assist and sub assists ("SUB" slots, unlocked by Fame Rank), by unique id
   debug!(?params, "party assist changed");
 
   let client = state.get_database_client().await?;
@@ -813,7 +813,7 @@ pub async fn party_change_assist(
   let statement = client
     .prepare(/* language=postgresql */ r#"
       update user_parties
-      set assist_id = $3
+      set assist_id = $3, sub_assist_ids = $4
       where user_id = $1 and party_id = $2
     "#)
     .await
@@ -825,6 +825,7 @@ pub async fn party_change_assist(
         &session.user_id,
         &(params.party_id as i64),
         &params.main_assist_unique_id,
+        &params.sub_assist_unique_ids,
       ],
     )
     .await
@@ -1240,7 +1241,7 @@ pub async fn party_copy(state: Arc<AppState>, request: ApiRequest, session: Arc<
   #[rustfmt::skip]
   transaction.execute(/* language=postgresql */ r#"
     update user_parties as target
-    set assist_id = source.assist_id, trait_id = source.trait_id
+    set assist_id = source.assist_id, sub_assist_ids = source.sub_assist_ids, trait_id = source.trait_id
     from user_parties as source
     where target.user_id = $1 and target.party_id = $3
       and source.user_id = $1 and source.party_id = $2
