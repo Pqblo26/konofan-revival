@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use crate::user::grant::{grant_member, TUTORIAL_GACHA_MEMBERS};
 use std::sync::Arc;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::api::master_all::get_master_manager;
 use crate::api::{NotificationData, RemoteDataItemType};
@@ -753,137 +753,180 @@ pub async fn gacha_assist_log() -> impl IntoHandlerResponse {
   Ok(Unsigned(GachaAssistLog { goods: vec![] }))
 }
 
-#[derive(Debug)]
-pub struct DatabaseGachaRate {
-  pub gacha_id: i64,
-  pub member: Arc<MemberPrototype>,
+/// One member of the rates screen: a row of `gacha.rates`, or a member of the uniform pool used
+/// when the banner has no rates.
+#[derive(Debug, Clone)]
+pub struct RateEntry {
+  pub member_id: i64,
+  pub rarity: i32,
+  /// Weight for normal draws (percent in the imported data; draws only use the proportions)
   pub probability: Decimal,
+  /// Weight for the 10th draw of a 10x pull
   pub probability_pity: Option<Decimal>,
   pub is_rate_up: bool,
   pub details_priority: Option<i32>,
 }
 
-// IDA static analysis, not real data
-// CLIENT BUG: Clicking "Details" and immediately pressing back causes hard lock.
-// TODO: Per-rarity probabilities do not sum to 100% and per-item probabilities can fluctuate,
-//  e.g. 0.015% and 0.014%. Maybe original server did some corrections for per-rarity values.
-pub async fn gacha_rate(state: Arc<AppState>, Params(params): Params<GachaRateRequest>) -> impl IntoHandlerResponse {
-  warn!(?params, "encountered stub: gacha_rate");
+/// Rounds the shares of `weights` to integers that add up to exactly `total` (largest
+/// remainder), so the screen adds up to 100% even after Pablo edits `gacha.rates`.
+fn apportion(weights: &[Decimal], total: i64) -> Vec<i32> {
+  let sum: Decimal = weights.iter().copied().sum();
+  if sum <= Decimal::ZERO {
+    return vec![0; weights.len()];
+  }
+  let exact = weights
+    .iter()
+    .map(|weight| (*weight).max(Decimal::ZERO) * Decimal::from(total) / sum)
+    .collect::<Vec<_>>();
+  let mut result = exact.iter().map(|share| share.floor().to_i64().unwrap_or(0)).collect::<Vec<_>>();
+  let left = (total - result.iter().sum::<i64>()).max(0) as usize;
+  let mut order = (0..exact.len()).collect::<Vec<_>>();
+  order.sort_by(|&a, &b| {
+    (exact[b] - exact[b].floor())
+      .cmp(&(exact[a] - exact[a].floor()))
+      .then(a.cmp(&b))
+  });
+  for &index in order.iter().take(left) {
+    result[index] += 1;
+  }
+  result.into_iter().map(|value| value as i32).collect()
+}
 
-  let client = state.get_database_client().await?;
-  let rates = {
-    #[rustfmt::skip]
-    let statement = client
-      .prepare(/* language=postgresql */ r#"
-        select gacha_id, item_id, probability, probability_pity, is_rate_up, details_priority
-        from gacha.rates
-        where gacha_id = $1
-      "#)
-      .await
-      .context("failed to prepare statement")?;
-    let rows = client
-      .query(&statement, &[&(params.gacha_id as i64)])
-      .await
-      .context("failed to execute query")?;
-    rows
-      .into_iter()
-      .map(|row| DatabaseGachaRate {
-        gacha_id: row.get("gacha_id"),
-        member: MemberPrototype::load_from_id(row.get("item_id")),
+/// Per-member list ("rate"/"limitrate", thousandths of a percent) and per-rarity list
+/// ("rarerate"/"limitrarerate", hundredths of a percent, as upstream Axel sends them).
+fn rate_lists(entries: &[(&RateEntry, Decimal)]) -> (Vec<GachaRateRate>, Vec<GachaRateRare>) {
+  let weights = entries.iter().map(|(_, weight)| *weight).collect::<Vec<_>>();
+  let members = entries
+    .iter()
+    .zip(apportion(&weights, 100_000))
+    .map(|((entry, _), rate)| GachaRateRate {
+      rarity: entry.rarity,
+      member_id: entry.member_id,
+      rate,
+      is_rate_up: entry.is_rate_up,
+      is_details_visible: entry.details_priority.is_some(),
+      details_priority: entry.details_priority.unwrap_or(0),
+    })
+    .collect();
+
+  let by_rarity = entries.iter().fold(BTreeMap::new(), |mut acc, (entry, weight)| {
+    *acc.entry(entry.rarity).or_insert(Decimal::ZERO) += *weight;
+    acc
+  });
+  let rarities = by_rarity.keys().copied().collect::<Vec<_>>();
+  let rare_weights = by_rarity.values().copied().collect::<Vec<_>>();
+  let rares = rarities
+    .into_iter()
+    .zip(apportion(&rare_weights, 10_000))
+    .rev()
+    .map(|(rare, rate)| GachaRateRare { rare, rate })
+    .collect();
+  (members, rares)
+}
+
+/// The rates screen for the pool the draws use (see [gacha_impl]): each member's real chance,
+/// which is its weight over the pool's total, and the 10th-draw table when the banner has one.
+pub fn build_gacha_rate(gacha_id: i32, entries: &[RateEntry]) -> GachaRate {
+  let mut sorted = entries.iter().collect::<Vec<_>>();
+  sorted.sort_by_key(|entry| (std::cmp::Reverse(entry.rarity), entry.details_priority.is_none(), entry.member_id));
+
+  let normal = sorted.iter().map(|entry| (*entry, entry.probability)).collect::<Vec<_>>();
+  let pity = sorted
+    .iter()
+    .filter_map(|entry| entry.probability_pity.map(|pity| (*entry, pity)))
+    .collect::<Vec<_>>();
+  let (rate, rarerate) = rate_lists(&normal);
+  // Without a 10th-draw table the 10th draw uses the normal one, and the screen leaves it out
+  let (limitrate, limitrarerate) = if pity.iter().any(|(_, weight)| *weight > Decimal::ZERO) {
+    rate_lists(&pity)
+  } else {
+    (vec![], vec![])
+  };
+
+  GachaRate {
+    gacha_id,
+    rate,
+    limitrate,
+    rarerate,
+    limitrarerate,
+    // Draws do not give the bonus packs of `gacha.bonus_rates` yet, so the screen does not list them
+    bonus_per_draw_count: 10,
+    bonusrate: vec![],
+  }
+}
+
+/// The members of the banner as the draws see them: `gacha.rates` (skipping unknown members),
+/// or every member of 2★ and up with the same weight when the banner has no rates.
+async fn load_rate_entries(client: &tokio_postgres::Client, gacha_id: i32) -> anyhow::Result<Vec<RateEntry>> {
+  let rarities = get_master_manager()
+    .get_master("member")
+    .iter()
+    .filter_map(|member| {
+      Some((
+        member["id"].as_str()?.parse::<i64>().ok()?,
+        member["rare"].as_str()?.parse::<i32>().ok()?,
+      ))
+    })
+    .collect::<std::collections::HashMap<_, _>>();
+
+  #[rustfmt::skip]
+  let rows = client.query(/* language=postgresql */ r#"
+    select item_id, probability, probability_pity, is_rate_up, details_priority
+    from gacha.rates
+    where gacha_id = $1
+  "#, &[&(gacha_id as i64)]).await.context("failed to read gacha rates")?;
+  let entries = rows
+    .iter()
+    .filter_map(|row| {
+      let member_id: i64 = row.get("item_id");
+      let Some(&rarity) = rarities.get(&member_id) else {
+        warn!(gacha_id, member_id, "gacha rate references unknown member, skipping");
+        return None;
+      };
+      Some(RateEntry {
+        member_id,
+        rarity,
         probability: row.get("probability"),
         probability_pity: row.get("probability_pity"),
         is_rate_up: row.get("is_rate_up"),
         details_priority: row.get("details_priority"),
       })
-      .collect::<Vec<_>>()
-  };
+    })
+    .collect::<Vec<_>>();
+  if !entries.is_empty() {
+    return Ok(entries);
+  }
 
-  let bonus_packs = {
-    #[rustfmt::skip]
-    let statement = client
-      .prepare(/* language=postgresql */ r#"
-        select pack_id, probability
-        from gacha.bonus_rates
-        where gacha_id = $1
-      "#)
-      .await
-      .context("failed to prepare statement")?;
-    let rows = client
-      .query(&statement, &[&(params.gacha_id as i64)])
-      .await
-      .context("failed to execute query")?;
-    rows
+  warn!(gacha_id, "no rates in gacha.rates for this gacha, showing the uniform fallback pool");
+  Ok(
+    rarities
       .into_iter()
-      .map(|row| GachaRateBonusItem {
-        pack_id: row.get("pack_id"),
-        rate: (row.get::<_, Decimal>("probability") * Decimal::from(1000))
-          .round()
-          .to_i32()
-          .unwrap(),
+      .filter(|&(_, rarity)| rarity >= 2)
+      .map(|(member_id, rarity)| RateEntry {
+        member_id,
+        rarity,
+        probability: Decimal::ONE,
+        probability_pity: None,
+        is_rate_up: false,
+        details_priority: None,
       })
-      .collect::<Vec<_>>()
-  };
+      .collect(),
+  )
+}
 
-  let response: CallResponse<dyn CallCustom> = CallResponse::new_success(Box::new(GachaRate {
-    gacha_id: params.gacha_id,
-    rate: rates
-      .iter()
-      .map(|rate| GachaRateRate {
-        rarity: rate.member.rarity,
-        member_id: rate.member.id,
-        rate: (rate.probability * Decimal::from(1000)).round().to_i32().unwrap(),
-        is_rate_up: rate.is_rate_up,
-        is_details_visible: rate.details_priority.is_some(),
-        details_priority: rate.details_priority.unwrap_or(0),
-      })
-      .collect(),
-    limitrate: rates
-      .iter()
-      .filter_map(|rate| {
-        rate.probability_pity.map(|pity| GachaRateRate {
-          rarity: rate.member.rarity,
-          member_id: rate.member.id,
-          rate: (pity * Decimal::from(1000)).round().to_i32().unwrap(),
-          is_rate_up: rate.is_rate_up,
-          is_details_visible: rate.details_priority.is_some(),
-          details_priority: rate.details_priority.unwrap_or(0),
-        })
-      })
-      .collect(),
-    rarerate: rates
-      .iter()
-      .fold(BTreeMap::new(), |mut acc, rate| {
-        *acc.entry(rate.member.rarity).or_insert(Decimal::ZERO) += rate.probability;
-        acc
-      })
-      .into_iter()
-      .map(|(rare, rate)| GachaRateRare {
-        rare,
-        rate: (rate * Decimal::from(100)).round().to_i32().unwrap(),
-      })
-      .collect(),
-    limitrarerate: rates
-      .iter()
-      .filter_map(|rate| rate.probability_pity)
-      .fold(BTreeMap::new(), |mut acc, pity| {
-        let rare = rates
-          .iter()
-          .find(|r| r.probability_pity == Some(pity))
-          .map(|r| r.member.rarity)
-          .unwrap_or(0);
-        *acc.entry(rare).or_insert(Decimal::ZERO) += pity;
-        acc
-      })
-      .into_iter()
-      .map(|(rare, rate)| GachaRateRare {
-        rare,
-        rate: (rate * Decimal::from(100)).round().to_i32().unwrap(),
-      })
-      .collect(),
-    bonus_per_draw_count: 42,
-    bonusrate: bonus_packs,
-  }));
+// CLIENT BUG: Clicking "Details" and immediately pressing back causes hard lock.
+pub async fn gacha_rate(state: Arc<AppState>, Params(params): Params<GachaRateRequest>) -> impl IntoHandlerResponse {
+  let client = state.get_database_client().await?;
+  let entries = load_rate_entries(&client, params.gacha_id).await?;
+  let rates = build_gacha_rate(params.gacha_id, &entries);
+  debug!(
+    gacha_id = params.gacha_id,
+    members = rates.rate.len(),
+    rarerate = ?rates.rarerate.iter().map(|rare| (rare.rare, rare.rate)).collect::<Vec<_>>(),
+    "gacha rates"
+  );
 
+  let response: CallResponse<dyn CallCustom> = CallResponse::new_success(Box::new(rates));
   Ok(Unsigned(response))
 }
 
@@ -1116,5 +1159,61 @@ mod draw_tests {
   fn empty_pool_draws_nothing() {
     let mut rng = StdRng::seed_from_u64(1);
     assert!(draw_from_pool(&[], 10, &mut rng).is_empty());
+  }
+}
+
+#[cfg(test)]
+mod rate_screen_tests {
+  use super::*;
+  use std::str::FromStr;
+
+  fn entry(member_id: i64, rarity: i32, probability: &str, pity: Option<&str>) -> RateEntry {
+    RateEntry {
+      member_id,
+      rarity,
+      probability: Decimal::from_str(probability).unwrap(),
+      probability_pity: pity.map(|p| Decimal::from_str(p).unwrap()),
+      is_rate_up: false,
+      details_priority: None,
+    }
+  }
+
+  #[test]
+  fn adds_up_to_100_percent() {
+    // Three 4★ at 1% and 97 2★/3★ sharing the rest unevenly
+    let mut entries = vec![
+      entry(1, 4, "1.000", Some("33.334")),
+      entry(2, 4, "1.000", Some("33.333")),
+      entry(3, 4, "1.000", Some("33.333")),
+    ];
+    for id in 10..107 {
+      let rarity = if id % 2 == 0 { 3 } else { 2 };
+      entries.push(entry(id, rarity, "0.999", None));
+    }
+    let rates = build_gacha_rate(100001, &entries);
+    assert_eq!(rates.rate.iter().map(|rate| rate.rate).sum::<i32>(), 100_000);
+    assert_eq!(rates.rarerate.iter().map(|rare| rare.rate).sum::<i32>(), 10_000);
+    assert_eq!(rates.rarerate[0].rare, 4, "highest rarity first");
+    // Only the 4★ are in the 10th-draw table, and they share all of it
+    assert_eq!(rates.limitrate.len(), 3);
+    assert_eq!(rates.limitrate.iter().map(|rate| rate.rate).sum::<i32>(), 100_000);
+    assert_eq!(rates.limitrarerate.len(), 1);
+    assert_eq!((rates.limitrarerate[0].rare, rates.limitrarerate[0].rate), (4, 10_000));
+  }
+
+  #[test]
+  fn shows_proportions_when_weights_do_not_add_up() {
+    // Edited by hand: 2 and 6 are 25% and 75% of the draws
+    let rates = build_gacha_rate(1, &[entry(1, 4, "2", None), entry(2, 3, "6", None)]);
+    let by_member = rates.rate.iter().map(|rate| (rate.member_id, rate.rate)).collect::<Vec<_>>();
+    assert_eq!(by_member, vec![(1, 25_000), (2, 75_000)]);
+    assert!(rates.limitrate.is_empty() && rates.limitrarerate.is_empty());
+  }
+
+  #[test]
+  fn apportion_is_exact() {
+    let thirds = apportion(&[Decimal::ONE, Decimal::ONE, Decimal::ONE], 100);
+    assert_eq!(thirds, vec![34, 33, 33]);
+    assert_eq!(apportion(&[Decimal::ZERO, Decimal::ZERO], 100), vec![0, 0]);
   }
 }

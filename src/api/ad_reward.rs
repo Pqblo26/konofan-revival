@@ -2,7 +2,7 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::api::exchange::{get_pack, pack_contents};
 use crate::api::master_all::{get_master_manager, get_masters};
@@ -45,7 +45,8 @@ pub async fn advertisement_reward_status(
   let masters = get_masters().await;
   let ad_rewards: Vec<Value> = serde_json::from_str(&masters["ad_reward"].master_decompressed).unwrap();
 
-  warn!(?params, "encountered stub: advertisement_reward_status");
+  // Ads need Google: the buttons show, but watching one never completes
+  debug!(?params, "advertisement reward status");
 
   Ok(Unsigned(AdvertisementRewardStatus {
     advertisement_data_list: ad_rewards

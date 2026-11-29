@@ -1,5 +1,4 @@
 use crate::api::master_all::get_master_manager;
-use crate::api::quest::parse_reward_items;
 use crate::api::quest::quest_fame::FameQuestReleaseConditionInfo;
 use crate::api::quest::quest_hunting::HuntingQuest;
 use crate::api::smith_craft::{BlacksmithEquippedItemResponseDto, BlacksmithItem, BlacksmithReturnedItem};
@@ -273,89 +272,86 @@ pub struct FameQuestMaterialInfoResponseDto {
   pub remaining_count: i32,
 }
 
+impl From<&crate::api::material_source::OtherSources> for DungeonAreaMaterialInfoResponseDto {
+  fn from(other: &crate::api::material_source::OtherSources) -> Self {
+    DungeonAreaMaterialInfoResponseDto {
+      area_ids: other.dungeon_area_ids.clone(),
+      unlocked_area_ids: other.dungeon_unlocked_area_ids.clone(),
+      challenging_area_id: other.dungeon_challenging_area_id,
+    }
+  }
+}
+
+impl FameQuestMaterialInfoResponseDto {
+  /// Same release conditions and daily count as the Fame Quest stage list (quest_fame.rs).
+  pub fn list(other: &crate::api::material_source::OtherSources) -> Vec<Self> {
+    other
+      .fame
+      .iter()
+      .map(|stage| FameQuestMaterialInfoResponseDto {
+        stage_id: stage.stage_id,
+        is_challengeable: stage.is_challengeable,
+        release_condition: FameQuestReleaseConditionInfo {
+          key_quest: 2,
+          story: 2,
+          event_story: 2,
+        },
+        remaining_count: 1,
+      })
+      .collect()
+  }
+}
+
 // body={"item_id": "12211"}
 #[derive(Debug, Deserialize)]
 pub struct BlacksmithQuestListRequest {
   pub item_id: i64,
 }
 
-pub async fn blacksmith_quest_list(Params(params): Params<BlacksmithQuestListRequest>) -> impl IntoHandlerResponse {
-  let main_quests = {
-    let stages = get_master_manager().get_master("mainquest_stage");
-    let rewards = get_master_manager()
-      .get_master("mainquest_stage_itemreward")
-      .into_iter()
-      .map(|reward| (reward["id"].as_str().unwrap().parse::<i32>().unwrap(), reward))
-      .collect::<HashMap<_, _>>();
-    stages
-      .into_iter()
-      .filter(|stage| {
-        let id = stage["id"].as_str().unwrap().parse::<i32>().unwrap();
-        let rewards = parse_reward_items(&rewards[&id]);
-        rewards.iter().any(|item| item.item_id == params.item_id)
-      })
-      .collect::<Vec<_>>()
-  };
-
-  let hunting_quests = {
-    let stages = get_master_manager().get_master("huntingquest_stage");
-    let rewards = get_master_manager()
-      .get_master("huntingquest_stage_itemreward")
-      .into_iter()
-      .map(|reward| (reward["id"].as_str().unwrap().parse::<i32>().unwrap(), reward))
-      .collect::<HashMap<_, _>>();
-
-    stages
-      .into_iter()
-      .filter(|stage| {
-        let id = stage["id"].as_str().unwrap().parse::<i32>().unwrap();
-        let rewards = parse_reward_items(&rewards[&id]);
-
-        rewards.iter().any(|item| item.item_id == params.item_id)
-      })
-      .collect::<Vec<_>>()
-  };
+pub async fn blacksmith_quest_list(
+  state: Arc<AppState>,
+  session: Arc<Session>,
+  Params(params): Params<BlacksmithQuestListRequest>,
+) -> impl IntoHandlerResponse {
+  let client = state.get_database_client().await?;
+  let progress = crate::api::quest::progress::load_progress(&client, session.user_id).await?;
+  let now = chrono::Utc::now();
+  let sources = crate::api::material_source::find(&progress, None, params.item_id, now);
+  let dungeon = crate::api::dungeon::material_progress(&client, session.user_id).await?;
+  let other = crate::api::material_source::find_other(&progress, &dungeon, None, params.item_id, now);
 
   Ok(Unsigned(BlacksmithQuestList {
-    quests: main_quests
-      .into_iter()
-      .map(|stage| {
-        let id = stage["id"].as_str().unwrap().parse::<i32>().unwrap();
-        BlacksmithQuest {
-          quest_id: id,
-          task1: 1,
-          task2: 1,
-          task3: 0,
-          limit: 42,
-        }
+    quests: sources
+      .main
+      .iter()
+      .map(|stage| BlacksmithQuest {
+        quest_id: stage.quest_id,
+        task1: stage.tasks[0],
+        task2: stage.tasks[1],
+        task3: stage.tasks[2],
+        limit: stage.limit,
       })
       .collect(),
-    huntingquests: hunting_quests
-      .into_iter()
-      .map(|stage| {
-        let id = stage["id"].as_str().unwrap().parse::<i32>().unwrap();
-        HuntingQuest {
-          quest_id: id,
-          task1: 1,
-          task2: 1,
-          task3: 0,
-          limit: 42,
-          status: 2,
-        }
+    huntingquests: sources.hunting.iter().map(HuntingQuest::from).collect(),
+    eventquests: sources
+      .event
+      .iter()
+      .map(|stage| EventQuest {
+        quest_id: stage.quest_id,
+        task1: stage.tasks[0],
+        task2: stage.tasks[1],
+        task3: stage.tasks[2],
+        limit: stage.limit,
+        status: stage.status,
       })
       .collect(),
-    eventquests: vec![],
     eventboxgachas: vec![],
-    exchanges: vec![],
-    expedition: 0,
-    scorechallenge: 0,
-    scorechallenge_ex: 0,
+    exchanges: sources.exchanges,
+    expedition: other.expedition as i32,
+    scorechallenge: other.scorechallenge as i32,
+    scorechallenge_ex: other.scorechallenge_ex as i32,
     character_enhance: 0,
-    dungeon: DungeonAreaMaterialInfoResponseDto {
-      area_ids: vec![],
-      unlocked_area_ids: vec![],
-      challenging_area_id: 0,
-    },
-    fame_quest: vec![],
+    dungeon: DungeonAreaMaterialInfoResponseDto::from(&other),
+    fame_quest: FameQuestMaterialInfoResponseDto::list(&other),
   }))
 }

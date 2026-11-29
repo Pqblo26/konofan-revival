@@ -431,7 +431,7 @@ fn int(row: &Value, key: &str) -> i32 {
 }
 
 /// The arena the game shows: the last one that has started (they all ended when the game closed).
-fn current_score_challenge(now: DateTime<Utc>) -> i32 {
+pub(crate) fn current_score_challenge(now: DateTime<Utc>) -> i32 {
   get_master_manager()
     .get_master("scorechallenge")
     .iter()

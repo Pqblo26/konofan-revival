@@ -193,8 +193,24 @@ pub async fn set_name(
   Ok(Signed((), session))
 }
 
-pub async fn delete_account(session: Arc<Session>) -> impl IntoHandlerResponse {
-  warn!("encountered stub: delete_account");
+/// Menu > Delete Account. The game's own dialogs ask twice before sending it.
+///
+/// Nothing is deleted from the database: every device is unlinked from the account, so the next
+/// login starts a new one. The old account can be recovered with its Transfer ID (if one was
+/// issued) or by linking a device to it again in `user_devices`.
+pub async fn delete_account(state: Arc<AppState>, session: Arc<Session>) -> impl IntoHandlerResponse {
+  let client = state.get_database_client().await?;
+  #[rustfmt::skip]
+  let devices = client.query(/* language=postgresql */ r#"
+    delete from user_devices where user_id = $1 returning token
+  "#, &[&session.user_id]).await.context("failed to unlink the account's devices")?;
+  let tokens = devices.iter().map(|row| row.get::<_, String>(0)).collect::<Vec<_>>();
+  warn!(
+    user_id = %session.user_id,
+    ?tokens,
+    "account deleted by the player: devices unlinked, data kept (to undo, insert one of these tokens back into user_devices)"
+  );
+  state.sessions.lock().unwrap().remove(&session.user_id);
 
   // See [Wonder_Api_DeleteAccountResponseDto_Fields]
   Ok(Signed((), session))

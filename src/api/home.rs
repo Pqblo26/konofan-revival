@@ -7,7 +7,7 @@ use anyhow::Context;
 use jwt_simple::prelude::Serialize;
 use serde::Deserialize;
 use std::sync::Arc;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 // See [Wonder_Api_HomeResponseDto_Fields]
 #[derive(Debug, Serialize)]
@@ -220,7 +220,8 @@ pub struct MissionHomeRequest {
 }
 
 pub async fn mission_home(Params(params): Params<MissionHomeRequest>) -> impl IntoHandlerResponse {
-  warn!(?params, "encountered stub: mission_home");
+  // Sent when tapping the home character; the response is only the status
+  debug!(?params, "mission home");
 
   // See [Wonder_Api_MissionHomeResponseDto_Fields]
   Ok(Unsigned(()))
