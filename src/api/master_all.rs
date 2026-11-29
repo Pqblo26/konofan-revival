@@ -237,6 +237,10 @@ async fn patch_master(name: &str, value: &mut Value) {
       info!("patching mission_panel_group");
       if let Some(array) = value.as_array_mut() {
         for item in array {
+          let id = item["panel_group_id"].as_str().and_then(|id| id.parse::<i32>().ok()).unwrap_or(0);
+          if crate::api::panel_mission::PANELS_WITHOUT_BANNER.contains(&id) {
+            continue;
+          }
           if let Some(item) = item.as_object_mut() {
             if let Some(start_at_value) = item.get_mut("start_at") {
               *start_at_value = Value::String(start_at_str.clone());

@@ -23,6 +23,12 @@ const COUNTED_CALLS: &[(&str, &str)] = &[
   ("expeditionset", "expedition"),
   ("scorechallengestart", "score"),
   ("missionhome", "home_chara"),
+  // Panel missions
+  ("scorechallenge_ex_start", "score_ex"),
+  ("honor_set", "honor"),
+  ("greeting_send", "greeting"),
+  // Counted by rarity ("craft_3" ...), times crafted
+  ("blacksmith", "craft"),
 ];
 
 pub fn is_counted(method: &str) -> bool {
@@ -35,17 +41,66 @@ pub fn today() -> NaiveDate {
 }
 
 /// Counts a successful API call for the missions that need it. "login" counts days, not calls.
-pub async fn count_call(client: &deadpool_postgres::Client, user_id: UserId, method: &str) -> anyhow::Result<()> {
+/// `gave_items`: the response changed the player's items (crafting).
+pub async fn count_call(
+  client: &deadpool_postgres::Client,
+  user_id: UserId,
+  method: &str,
+  body: &HashMap<String, String>,
+  gave_items: bool,
+) -> anyhow::Result<()> {
   let Some((_, counter)) = COUNTED_CALLS.iter().find(|(name, _)| *name == method) else {
     return Ok(());
   };
-  let increment = if *counter == "login" { 0 } else { 1 };
+  let (counter, increment) = match *counter {
+    "login" => ("login".to_owned(), 0),
+    // Not enough materials still answers success, with nothing made
+    "craft" if !gave_items => return Ok(()),
+    "craft" => {
+      let num = body.get("num").and_then(|num| num.parse::<i32>().ok()).unwrap_or(1).clamp(1, 99);
+      let rarity = body.get("item_id").and_then(|id| equipment_rarity(id)).unwrap_or(0);
+      (format!("craft_{rarity}"), num)
+    }
+    // Friends greeted: user_no is a list of ids, ["-1"] for all of them
+    "greeting" => {
+      let ids = body
+        .get("user_no")
+        .and_then(|list| serde_json::from_str::<Vec<Value>>(list).ok())
+        .unwrap_or_default();
+      let all = ids.iter().any(|id| id.as_str() == Some("-1") || id.as_i64() == Some(-1));
+      let count = if all {
+        #[rustfmt::skip]
+        let row = client.query_one(/* language=postgresql */ r#"
+          select least(count(*), 99)::int from users where id != $1 and tutorial_progress = 99 and username is not null
+        "#, &[&user_id]).await.context("failed to count friends")?;
+        row.get::<_, i32>(0)
+      } else {
+        ids.len() as i32
+      };
+      if count == 0 {
+        return Ok(());
+      }
+      ("greeting".to_owned(), count)
+    }
+    counter => (counter.to_owned(), 1),
+  };
   #[rustfmt::skip]
   client.execute(/* language=postgresql */ r#"
-    insert into user_mission_counters (user_id, counter, day, count) values ($1, $2, $3, 1)
+    insert into user_mission_counters (user_id, counter, day, count) values ($1, $2, $3, greatest($4, 1))
     on conflict (user_id, counter, day) do update set count = user_mission_counters.count + $4
-  "#, &[&user_id, counter, &today(), &increment]).await.context("failed to count mission event")?;
+  "#, &[&user_id, &counter, &today(), &increment]).await.context("failed to count mission event")?;
   Ok(())
+}
+
+/// Rarity (stars) of a weapon or accessory by its id (masters `equip_weapon`/`equip_accessory`).
+pub fn equipment_rarity(item_id: &str) -> Option<i32> {
+  ["equip_weapon", "equip_accessory"].iter().find_map(|master| {
+    get_master_manager()
+      .get_master(master)
+      .iter()
+      .find(|row| row["id"].as_str() == Some(item_id))
+      .map(|row| int(row, "rare"))
+  })
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -56,11 +111,11 @@ struct Counter {
 }
 
 pub struct MissionState {
-  progress: ProgressMap,
+  pub(crate) progress: ProgressMap,
   rank: i32,
-  members: Vec<Member>,
+  pub(crate) members: Vec<Member>,
   /// Affinity level of each character the player has
-  affinity_levels: Vec<i32>,
+  pub(crate) affinity_levels: Vec<i32>,
   counters: HashMap<String, Counter>,
   /// Mission id -> day received (Japan time)
   received: HashMap<i32, NaiveDate>,
@@ -127,6 +182,16 @@ impl MissionState {
     self.counters.get(name).copied().unwrap_or_default()
   }
 
+  /// All-time count of a counter (days, for "login").
+  pub fn counter_total(&self, name: &str) -> i32 {
+    let counter = self.counter(name);
+    if name == "login" { counter.days } else { counter.total }
+  }
+
+  pub fn is_received_id(&self, mission_id: i32) -> bool {
+    self.received.contains_key(&mission_id)
+  }
+
   fn main_stages(&self, mode: i32) -> impl Iterator<Item = (i32, &crate::api::quest::progress::QuestProgress)> + '_ {
     self.progress.iter().filter_map(move |(quest_id, progress)| {
       let stage = stage_info(*quest_id)?;
@@ -185,7 +250,7 @@ impl MissionState {
       "battle_count_hunt" => self.daily_of_kind(StageKind::Hunting, &[]),
       "battle_count_fame_quest" => self.daily_of_kind(StageKind::Fame, &[]),
       "battle_count_expedition" => self.counter("expedition").today,
-      "battle_count_score_or_score_ex" => self.counter("score").today,
+      "battle_count_score_or_score_ex" => self.counter("score").today + self.counter("score_ex").today,
       "player_lv" => self.rank,
       "member_lv" => self.members.iter().filter(|member| member.level() >= y).count() as i32,
       // Characters with affinity (intimacy) at level y or more
