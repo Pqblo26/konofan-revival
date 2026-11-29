@@ -57,11 +57,107 @@ fn seen_counter(panel_group_id: i32) -> String {
 /// moved to now in `master_all` (the client hides panels out of their period).
 pub const PANELS_WITHOUT_BANNER: &[i32] = &[20021, 21021, 21041, 21051, 21071];
 
+/// `config/panels.toml`: which panels are open.
+#[derive(Debug, Deserialize)]
+struct PanelConfig {
+  /// "eventos" (as in the original game, the panels of the active events' dates) or "todos"
+  #[serde(default = "default_mode")]
+  modo: String,
+  /// Always open
+  #[serde(default)]
+  extra: Vec<i32>,
+  /// Never open
+  #[serde(default)]
+  ocultar: Vec<i32>,
+}
+
+fn default_mode() -> String {
+  "eventos".to_owned()
+}
+
+/// Dates of the masters as written in them ("2022/5/26 0:00:00", "2024/12/11 0:00"); "0" is none.
+fn parse_master_date(value: &Value) -> Option<chrono::NaiveDateTime> {
+  let text = value.as_str()?.trim();
+  ["%Y/%m/%d %H:%M:%S", "%Y/%m/%d %H:%M"]
+    .iter()
+    .find_map(|format| chrono::NaiveDateTime::parse_from_str(text, format).ok())
+}
+
+/// Original (unpatched) rows of a master file: `master_all` moves the dates of the open panels
+/// and of the active events to now, and the calendar needs the original ones.
+fn original_master(name: &str) -> Vec<Value> {
+  let path = std::path::Path::new("master").join(format!("{name}.json"));
+  std::fs::read(&path)
+    .ok()
+    .and_then(|data| serde_json::from_slice::<Vec<Value>>(&data).ok())
+    .unwrap_or_else(|| {
+      tracing::warn!(?path, "failed to read master for the panel calendar");
+      Vec::new()
+    })
+}
+
+/// Panels open in the original game while one of these periods ran: the panel's period
+/// (`start_at`..`end_at`, no end = permanent) overlaps the period. Panels dated 21xx were never
+/// scheduled in the global version, so they never match.
+pub fn panels_open_during(periods: &[(chrono::NaiveDateTime, chrono::NaiveDateTime)], groups: &[Value]) -> Vec<i32> {
+  groups
+    .iter()
+    .filter(|group| {
+      let Some(start) = parse_master_date(&group["start_at"]) else {
+        return false;
+      };
+      let end = parse_master_date(&group["end_at"]).unwrap_or(chrono::NaiveDateTime::MAX);
+      periods.iter().any(|(from, to)| start < *to && end > *from)
+    })
+    .map(|group| int(group, "panel_group_id"))
+    .collect()
+}
+
+/// Panels shown to the player, decided once at startup like the active events. By default, the
+/// ones the original game had while the events of `config/events.toml` ran (their own panels,
+/// the panels of the same weeks and the permanent ones released before), so they go along with
+/// the event calendar instead of all 97 at once.
+pub fn open_panel_ids() -> &'static [i32] {
+  static IDS: OnceLock<Vec<i32>> = OnceLock::new();
+  IDS.get_or_init(|| {
+    let config = config::Config::builder()
+      .add_source(config::File::with_name("config/panels").required(false))
+      .build()
+      .and_then(|config| config.try_deserialize::<PanelConfig>())
+      .unwrap_or_else(|error| {
+        tracing::warn!("failed to load config/panels.toml, panels follow the events: {}", error);
+        PanelConfig { modo: default_mode(), extra: vec![], ocultar: vec![] }
+      });
+    let groups = original_master("mission_panel_group");
+    let mut ids = if config.modo == "todos" {
+      groups.iter().map(|group| int(group, "panel_group_id")).collect()
+    } else {
+      let events = crate::api::master_all::active_event_ids();
+      let periods = original_master("event_config")
+        .iter()
+        .filter(|event| event["event_id"].as_str().is_some_and(|id| events.iter().any(|active| active == id)))
+        .filter_map(|event| Some((parse_master_date(&event["start_at"])?, parse_master_date(&event["end_at"])?)))
+        .collect::<Vec<_>>();
+      panels_open_during(&periods, &groups)
+    };
+    ids.extend(config.extra.iter().copied());
+    ids.retain(|id| !config.ocultar.contains(id) && !PANELS_WITHOUT_BANNER.contains(id));
+    ids.sort_unstable();
+    ids.dedup();
+    info!(mode = %config.modo, ?ids, "open panels");
+    ids
+  })
+}
+
+pub fn is_open_panel(panel_group_id: i32) -> bool {
+  open_panel_ids().contains(&panel_group_id)
+}
+
 fn panel_groups() -> Vec<&'static Value> {
   get_master_manager()
     .get_master("mission_panel_group")
     .iter()
-    .filter(|group| !PANELS_WITHOUT_BANNER.contains(&int(group, "panel_group_id")))
+    .filter(|group| is_open_panel(int(group, "panel_group_id")))
     .collect()
 }
 
@@ -568,5 +664,24 @@ pub fn panel_progress(state: &MissionState, data: &PanelData, mission: &Value) -
       tracing::debug!(rule, "panel mission rule not counted");
       0
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn panels_of_the_new_year_event() {
+    let groups = original_master("mission_panel_group");
+    let date = |text: &str| parse_master_date(&Value::String(text.to_owned())).unwrap();
+    // Event 24011 ran 2024/12/11 - 2024/12/23
+    let open = panels_open_during(&[(date("2024/12/11 0:00"), date("2024/12/23 0:00"))], &groups);
+    assert!(open.contains(&24011) && open.contains(&24012), "{open:?}");
+    // Permanent panels released before it
+    assert!(open.contains(&21031) && open.contains(&23114), "{open:?}");
+    // Ended before, starts after, and never released in global (2123)
+    assert!(!open.contains(&23121) && !open.contains(&24013) && !open.contains(&23051), "{open:?}");
+    assert_eq!(open.len(), 10, "{open:?}");
   }
 }
