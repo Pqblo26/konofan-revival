@@ -216,4 +216,4 @@ Otros stubs vistos en el registro: misiones (`mission_home`; `mission_list` ya e
 2. Probar una tirada en un banner con probabilidades importadas y revisar el log `gacha draw`. En MuMu: Recruit → Rates de un banner (las rarezas deben sumar 100 %) y la ficha de un material → «Where to get» (mazmorra, Fame, Jobs, Arena).
 3. ~~Pasar los banners de `gacha_info()` a la base de datos.~~ Hecho (#64, `gacha.banners`).
 4. Editor de banners y probabilidades.
-5. Asistentes: fabricar (`assist_make_*`) y mejorar con materiales los de tipo 1 (Ruijerd, menas, pergaminos, monstruos), y el canje de Assist Medals. Hace falta el `dump.cs` del PC para saber los nombres de método y los campos.
+5. **Siguiente bloque (elegido el 29/11, parado a petición de Pablo antes de empezar):** asistentes: fabricar (`assist_make_*`) y mejorar con materiales los de tipo 1 (Ruijerd, menas, pergaminos, monstruos), y el canje de Assist Medals. Hace falta el `dump.cs` del PC para saber los nombres de método y los campos.
