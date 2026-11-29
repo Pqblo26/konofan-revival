@@ -514,7 +514,16 @@ pub async fn marathon_multi_log(
   session: Arc<Session>,
   Params(params): Params<MarathonMultiLogRequest>,
 ) -> impl IntoHandlerResponse {
-  warn!(?params, "encountered stub: marathon_multi_log");
+  let client = state.get_database_client().await?;
+  let log = crate::api::battle::BattleLog {
+    kind: "marathon_multi",
+    event_id: Some(params.event_id),
+    quest_id: Some(params.quest_id),
+    party_no: None,
+    room_no: Some(params.room_id),
+    log: params.log.join(","),
+  };
+  crate::api::battle::save_battle_log(&client, session.user_id, &log).await?;
 
   // See [Wonder_Api_MarathonMultiLogResponseDto_Fields]
   Ok(Unsigned(()))

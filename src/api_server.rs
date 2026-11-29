@@ -126,6 +126,8 @@ async fn api_call(
     .handle("gacharate", gacha::gacha_rate)
     .handle("gacharate_assist", gacha::gacha_rate_assist)
     .handle("gacha_assist_log", gacha::gacha_assist_log)
+    .handle("gacha_assist", gacha::gacha_assist)
+    .handle("gacha_assist_chain", gacha::gacha_assist_chain)
     .handle("gachalog", gacha::gacha_log)
     .handle("root_box_check", root_check_box)
     .handle("maintenancecheck", maintenance_check::maintenance_check)
@@ -415,7 +417,7 @@ async fn api_call(
     if response.response.status == 0 && crate::api::mission_progress::is_counted(&method) {
       if let Some(session) = session.as_ref() {
         if let Ok(client) = state.get_database_client().await {
-          if let Err(error) = crate::api::mission_progress::count_call(&client, session.user_id, &method).await {
+          if let Err(error) = crate::api::mission_progress::count_call(&client, session.user_id, &method, &request.body, !response.response.remote.is_empty()).await {
             warn!(?error, "failed to count call for missions");
           }
         }

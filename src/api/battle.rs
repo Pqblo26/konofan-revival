@@ -698,10 +698,56 @@ pub async fn marathon_single_log(
   session: Arc<Session>,
   Params(params): Params<MarathonSingleLogRequest>,
 ) -> impl IntoHandlerResponse {
-  warn!(?params, "encountered stub: marathon_single_log");
+  let client = state.get_database_client().await?;
+  let log = BattleLog {
+    kind: "marathon_single",
+    event_id: Some(params.event_id),
+    quest_id: Some(params.quest_id),
+    party_no: None,
+    room_no: None,
+    log: params.log.join(","),
+  };
+  save_battle_log(&client, session.user_id, &log).await?;
 
   // See [Wonder_Api_MarathonSingleLogResponseDto_Fields]
   Ok(Unsigned(()))
+}
+
+/// Battle logs kept per player and kind (only the latest: they are for looking at, not replaying).
+const BATTLE_LOGS_KEPT: i64 = 30;
+
+/// A battle log the client uploads after a battle: the party's stats ("party front,<member>,<hp>,
+/// ...") and each action by wave ("w1,attack,<member>,...,<damage>,..."), as comma separated text.
+pub struct BattleLog {
+  pub kind: &'static str,
+  pub event_id: Option<i32>,
+  pub quest_id: Option<i32>,
+  pub party_no: Option<i32>,
+  pub room_no: Option<i32>,
+  pub log: String,
+}
+
+/// Saves a battle log and drops the player's older ones of the same kind.
+pub async fn save_battle_log(
+  client: &deadpool_postgres::Client,
+  user_id: crate::user::id::UserId,
+  log: &BattleLog,
+) -> anyhow::Result<()> {
+  #[rustfmt::skip]
+  client.execute(/* language=postgresql */ r#"
+    insert into user_battle_logs (user_id, kind, event_id, quest_id, party_no, room_no, log)
+    values ($1, $2, $3, $4, $5, $6, $7)
+  "#, &[&user_id, &log.kind, &log.event_id, &log.quest_id, &log.party_no, &log.room_no, &log.log])
+    .await.context("failed to save battle log")?;
+  #[rustfmt::skip]
+  client.execute(/* language=postgresql */ r#"
+    delete from user_battle_logs
+    where user_id = $1 and kind = $2
+      and id not in (select id from user_battle_logs where user_id = $1 and kind = $2 order by id desc limit $3)
+  "#, &[&user_id, &log.kind, &BATTLE_LOGS_KEPT]).await.context("failed to prune battle logs")?;
+  let actions = log.log.matches(",w").count();
+  info!(kind = log.kind, event_id = ?log.event_id, quest_id = ?log.quest_id, length = log.log.len(), actions, "battle log saved");
+  Ok(())
 }
 
 // See [Wonder_Api_MarathonSingleResultRequest_Fields]

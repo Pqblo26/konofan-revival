@@ -205,6 +205,11 @@ pub async fn login(state: Arc<AppState>, Params(params): Params<LoginRequestRequ
     )]),
     Err(error) => warn!(?error, "failed to check jobs for the Jobs badge"),
   }
+  // The Home screen shows its Panel Missions button only with this badge
+  match crate::api::panel_mission::panel_badge(&client, session.user_id).await {
+    Ok(badge) => response.add_notifications(vec![badge]),
+    Err(error) => warn!(?error, "failed to work out the Panel Missions badge"),
+  }
   match crate::api::mission::recommend_event_notifications(&client, session.user_id).await {
     Ok(notifications) => response.add_notifications(notifications),
     Err(error) => warn!(?error, "failed to work out the recommended event missions"),

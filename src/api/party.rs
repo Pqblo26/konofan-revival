@@ -456,7 +456,7 @@ pub async fn party_offer(state: Arc<AppState>, request: ApiRequest, session: Arc
   }
   // "Assist": the strongest assist the player has
   if flag("assist") {
-    if let Some(assist) = best_assist() {
+    if let Some(assist) = best_assist(&crate::api::assist::load_owned(&client, session.user_id).await?) {
       party.assist = assist;
     }
   }
@@ -667,14 +667,18 @@ pub(crate) fn suggest_equipment(
   }
 }
 
-/// The assist with the highest total stats (the player has every assist at every level, see
-/// `assist_make_notice`); its `assist_details` id is what a party stores.
-pub(crate) fn best_assist() -> Option<i64> {
-  get_master_manager()
-    .get_master("assist_details")
+/// The owned assist with the highest total stats at its level; its unique id is what a party
+/// stores.
+pub(crate) fn best_assist(owned: &[crate::api::assist::OwnedAssist]) -> Option<i64> {
+  let details = get_master_manager().get_master("assist_details");
+  owned
     .iter()
-    .max_by_key(|row| (equipment_stat(row, "strength"), master_int(row, "lv")))
-    .map(|row| master_int(row, "id"))
+    .filter_map(|assist| {
+      let row = details.iter().find(|row| master_int(row, "id") == assist.details_id())?;
+      Some(((equipment_stat(row, "strength"), assist.level), assist.unique_id()))
+    })
+    .max_by_key(|(key, _)| *key)
+    .map(|(_, unique_id)| unique_id)
 }
 
 // party_no=1
@@ -743,11 +747,11 @@ pub async fn party_change_list(
 ) -> impl IntoHandlerResponse {
   debug!(?params, "party_change_list");
 
-  let assists = get_master_manager().get_master("assist_details");
   // Every member, weapon and accessory the player owns, to choose from
   let client = state.get_database_client().await?;
   let (weapons, accessories) = equipment_wire(&load_equipment(&client, session.user_id).await?);
   let members = FetchUserMembers::new(&client).await?.run(session.user_id).await?;
+  let assists = crate::api::assist::load_owned(&client, session.user_id).await?;
 
   Ok(Unsigned(PartychangelistResponseDto {
     members: members
@@ -766,9 +770,7 @@ pub async fn party_change_list(
     accessories,
     assists: assists
       .iter()
-      .map(|assist| ChangeListPartyAssist {
-        id: assist["id"].as_str().unwrap().parse::<i64>().unwrap(),
-      })
+      .map(|assist| ChangeListPartyAssist { id: assist.unique_id() })
       .collect(),
   }))
 }
@@ -803,7 +805,7 @@ pub async fn party_change_assist(
   session: Arc<Session>,
   Params(params): Params<PartyChangeAssistRequest>,
 ) -> impl IntoHandlerResponse {
-  // Only the main assist is saved: sub assists are not used by the global version
+  // Main assist and sub assists ("SUB" slots, unlocked by Fame Rank), by unique id
   debug!(?params, "party assist changed");
 
   let client = state.get_database_client().await?;
@@ -811,7 +813,7 @@ pub async fn party_change_assist(
   let statement = client
     .prepare(/* language=postgresql */ r#"
       update user_parties
-      set assist_id = $3
+      set assist_id = $3, sub_assist_ids = $4
       where user_id = $1 and party_id = $2
     "#)
     .await
@@ -823,6 +825,7 @@ pub async fn party_change_assist(
         &session.user_id,
         &(params.party_id as i64),
         &params.main_assist_unique_id,
+        &params.sub_assist_unique_ids,
       ],
     )
     .await
@@ -1238,7 +1241,7 @@ pub async fn party_copy(state: Arc<AppState>, request: ApiRequest, session: Arc<
   #[rustfmt::skip]
   transaction.execute(/* language=postgresql */ r#"
     update user_parties as target
-    set assist_id = source.assist_id, trait_id = source.trait_id
+    set assist_id = source.assist_id, sub_assist_ids = source.sub_assist_ids, trait_id = source.trait_id
     from user_parties as source
     where target.user_id = $1 and target.party_id = $3
       and source.user_id = $1 and source.party_id = $2
