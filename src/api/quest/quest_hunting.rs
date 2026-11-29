@@ -3,7 +3,6 @@
 
 use crate::api::battle_multi::{BattleCharacterLove, BattleClearReward, BattleMemberExp};
 use crate::api::master_all::get_master_manager;
-use crate::api::quest::parse_reward_items;
 use crate::api::smith_upgrade::{DungeonAreaMaterialInfoResponseDto, FameQuestMaterialInfoResponseDto};
 use crate::api::battle;
 use crate::call::{CallCustom, CallResponse};
@@ -13,9 +12,8 @@ use crate::user::session::Session;
 use crate::AppState;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
 use std::sync::Arc;
-use tracing::warn;
+use tracing::debug;
 use crate::api::quest::progress::{
   area_daily_count, group_status, in_date_window, load_progress, open_today, quest_status, stage_unlocked,
   ProgressMap,
@@ -354,52 +352,41 @@ pub struct HuntingQuestListByItemRequest {
 }
 
 pub async fn hunting_quest_list_by_item(
+  state: Arc<AppState>,
+  session: Arc<Session>,
   Params(params): Params<HuntingQuestListByItemRequest>,
 ) -> impl IntoHandlerResponse {
-  warn!(?params, "encountered stub: hunting_quest_list_by_item");
-
-  let stages = get_master_manager().get_master("huntingquest_stage");
-  let rewards = get_master_manager()
-    .get_master("huntingquest_stage_itemreward")
-    .into_iter()
-    .map(|reward| (reward["id"].as_str().unwrap().parse::<i32>().unwrap(), reward))
-    .collect::<HashMap<_, _>>();
-
-  let stages = stages.iter().filter(|stage| {
-    let id = stage["id"].as_str().unwrap().parse::<i32>().unwrap();
-    let rewards = parse_reward_items(&rewards[&id]);
-
-    rewards
-      .iter()
-      .any(|item| item.item_type == params.item_type && item.item_id == params.item_id)
-  });
+  let client = state.get_database_client().await?;
+  let progress = load_progress(&client, session.user_id).await?;
+  let now = Utc::now();
+  let sources = crate::api::material_source::find(&progress, Some(params.item_type), params.item_id, now);
+  let dungeon = crate::api::dungeon::material_progress(&client, session.user_id).await?;
+  let other = crate::api::material_source::find_other(&progress, &dungeon, Some(params.item_type), params.item_id, now);
+  debug!(?params, hunting = sources.hunting.len(), exchanges = ?sources.exchanges, ?other, "where to get item");
 
   Ok(Unsigned(HuntingQuestListByItemResponse {
-    huntingquests: stages
-      .map(|stage| {
-        let id = stage["id"].as_str().unwrap().parse::<i32>().unwrap();
-        HuntingQuest {
-          quest_id: id,
-          task1: 1,
-          task2: 1,
-          task3: 0,
-          limit: 42,
-          status: 2,
-        }
-      })
-      .collect(),
-    eventboxgachas: vec![20043],
-    exchanges: vec![100],
-    expedition: 0,
-    scorechallenge: 0,
-    scorechallenge_ex: 0,
-    dungeon: DungeonAreaMaterialInfoResponseDto {
-      area_ids: vec![],
-      unlocked_area_ids: vec![],
-      challenging_area_id: 0,
-    },
-    fame_quest: vec![],
+    huntingquests: sources.hunting.iter().map(HuntingQuest::from).collect(),
+    eventboxgachas: vec![],
+    exchanges: sources.exchanges,
+    expedition: other.expedition as i32,
+    scorechallenge: other.scorechallenge as i32,
+    scorechallenge_ex: other.scorechallenge_ex as i32,
+    dungeon: DungeonAreaMaterialInfoResponseDto::from(&other),
+    fame_quest: FameQuestMaterialInfoResponseDto::list(&other),
   }))
+}
+
+impl From<&crate::api::material_source::StageSource> for HuntingQuest {
+  fn from(stage: &crate::api::material_source::StageSource) -> Self {
+    HuntingQuest {
+      quest_id: stage.quest_id,
+      task1: stage.tasks[0],
+      task2: stage.tasks[1],
+      task3: stage.tasks[2],
+      limit: stage.limit,
+      status: stage.status,
+    }
+  }
 }
 
 // See [Wonder_Api_BattlehuntingskipRequest_Fields]

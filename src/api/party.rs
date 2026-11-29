@@ -805,7 +805,8 @@ pub async fn party_change_assist(
   session: Arc<Session>,
   Params(params): Params<PartyChangeAssistRequest>,
 ) -> impl IntoHandlerResponse {
-  warn!(?params, "encountered stub: party_change_assist");
+  // Only the main assist is saved: sub assists are not used by the global version
+  debug!(?params, "party assist changed");
 
   let client = state.get_database_client().await?;
   #[rustfmt::skip]
