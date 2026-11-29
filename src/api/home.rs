@@ -119,6 +119,11 @@ pub async fn home(state: Arc<AppState>, session: Arc<Session>) -> impl IntoHandl
     },
     display_plan_map: false,
   }));
+  // The Home screen shows its Panel Missions button only with this badge
+  match crate::api::panel_mission::panel_badge(&client, session.user_id).await {
+    Ok(badge) => response.add_notifications(vec![badge]),
+    Err(error) => warn!(?error, "failed to work out the Panel Missions badge"),
+  }
   // Keep the Gifts counter in sync with the gift box
   match crate::api::present::count_pending_presents(&client, session.user_id).await {
     Ok(count) => response.add_notifications(vec![crate::api::present::present_badge(count)]),

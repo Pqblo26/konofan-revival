@@ -7,6 +7,7 @@
 use crate::api::master_all::get_master_manager;
 use crate::api::mission_progress::{self, int, MissionState};
 use crate::api::quest::stage::{stage_info, StageKind};
+use crate::api::NotificationData;
 use crate::call::{CallCustom, CallResponse};
 use crate::extractor::Params;
 use crate::handler::{IntoHandlerResponse, Signed};
@@ -84,19 +85,15 @@ fn mission_status(state: &MissionState, data: &PanelData, mission: &Value) -> (i
   (progress, target, received)
 }
 
-pub async fn panel_mission_list(state: Arc<AppState>, session: Arc<Session>) -> impl IntoHandlerResponse {
-  let client = state.get_database_client().await?;
-  let mission_state = MissionState::load(&client, session.user_id).await?;
-  let data = PanelData::load(&client, session.user_id).await?;
-
-  let panel_missions = panel_groups()
+fn summaries(mission_state: &MissionState, data: &PanelData) -> Vec<PanelMissionSummary> {
+  panel_groups()
     .iter()
     .map(|group| {
       let panel_group_id = int(group, "panel_group_id");
-      let challengeable = is_challengeable(group, &mission_state);
+      let challengeable = is_challengeable(group, mission_state);
       let statuses = panel_missions(panel_group_id)
         .into_iter()
-        .map(|mission| mission_status(&mission_state, &data, mission))
+        .map(|mission| mission_status(mission_state, data, mission))
         .collect::<Vec<_>>();
       let achieved = statuses
         .iter()
@@ -114,9 +111,38 @@ pub async fn panel_mission_list(state: Arc<AppState>, session: Arc<Session>) -> 
         is_new: mission_state.counter_total(&seen_counter(panel_group_id)) == 0,
       }
     })
-    .collect();
+    .collect()
+}
 
-  Ok(Signed(PanelMissionListResponse { panel_missions }, session))
+pub async fn panel_mission_list(state: Arc<AppState>, session: Arc<Session>) -> impl IntoHandlerResponse {
+  let client = state.get_database_client().await?;
+  let mission_state = MissionState::load(&client, session.user_id).await?;
+  let data = PanelData::load(&client, session.user_id).await?;
+  let panel_missions = summaries(&mission_state, &data);
+  let mut response = CallResponse::new_success(Box::new(PanelMissionListResponse { panel_missions }));
+  response.add_notifications(vec![badge(&mission_state, &data)]);
+  Ok(Signed(response, session))
+}
+
+/// Badge 34 (type 7): the Home screen only shows its Panel Missions button when this badge says
+/// "show_button" ("show_button_new" adds the NEW mark), and its counter is `value`. Seen in the
+/// client (MyPageScreen.UpdatePanelMission) and in the original login data (value 2).
+fn badge(mission_state: &MissionState, data: &PanelData) -> NotificationData {
+  let receivable: i32 = summaries(mission_state, data).iter().map(|panel| panel.receivable_mission_count).sum();
+  let any_seen = panel_groups()
+    .iter()
+    .any(|group| mission_state.counter_total(&seen_counter(int(group, "panel_group_id"))) > 0);
+  let msgkey = if any_seen { "show_button" } else { "show_button_new" };
+  NotificationData::new(1, 7, PANEL_BADGE_KEY, receivable, msgkey.to_owned(), String::new())
+}
+
+pub const PANEL_BADGE_KEY: i32 = 34;
+
+/// The Panel Missions badge for login and Home.
+pub async fn panel_badge(client: &deadpool_postgres::Client, user_id: UserId) -> anyhow::Result<NotificationData> {
+  let mission_state = MissionState::load(client, user_id).await?;
+  let data = PanelData::load(client, user_id).await?;
+  Ok(badge(&mission_state, &data))
 }
 
 // See [Wonder_Api_PanelMissionRequest_Fields]
@@ -278,6 +304,9 @@ pub async fn panel_mission(
     },
   }));
   response.remote.extend(remote);
+  // Counter of the Home button, now without what was just received
+  let mission_state = MissionState::load(&client, session.user_id).await?;
+  response.add_notifications(vec![badge(&mission_state, &data)]);
   Ok(Signed(response, session))
 }
 
