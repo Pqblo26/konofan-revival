@@ -52,8 +52,17 @@ fn seen_counter(panel_group_id: i32) -> String {
   format!("panel_seen_{panel_group_id}")
 }
 
-fn panel_groups() -> &'static [Value] {
-  get_master_manager().get_master("mission_panel_group")
+/// Panels whose banner (`panel_mission_small_banner_<id>`) is not in the client's asset catalog
+/// (bundles 4.11.6): they showed as a pink box, so they are left out, and their dates are not
+/// moved to now in `master_all` (the client hides panels out of their period).
+pub const PANELS_WITHOUT_BANNER: &[i32] = &[20021, 21021, 21041, 21051, 21071];
+
+fn panel_groups() -> Vec<&'static Value> {
+  get_master_manager()
+    .get_master("mission_panel_group")
+    .iter()
+    .filter(|group| !PANELS_WITHOUT_BANNER.contains(&int(group, "panel_group_id")))
+    .collect()
 }
 
 fn panel_missions(panel_group_id: i32) -> Vec<&'static Value> {
@@ -229,7 +238,7 @@ pub async fn panel_mission(
   let mission_state = MissionState::load(&client, session.user_id).await?;
   let data = PanelData::load(&client, session.user_id).await?;
   let group = panel_groups()
-    .iter()
+    .into_iter()
     .find(|group| int(group, "panel_group_id") == panel_group_id);
   let challengeable = group.is_some_and(|group| is_challengeable(group, &mission_state));
   let missions = panel_missions(panel_group_id);
