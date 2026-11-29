@@ -171,7 +171,7 @@ Fase 3–4 (redirigir el cliente y servidor mínimo). El 2026-11-12 quedó monta
 
 ## Qué falta
 
-- **Probado por Pablo en MuMu el 29/11** (todo fusionado en main ese día): herrería con joyas (#93), misiones de panel sin los paneles rosas (#95), gacha de asistentes con el SUB del equipo (#96), registros de Arena y jefe (#97), stubs (#94, #98), lotes de regalo (#99) y la pantalla de probabilidades. Sin probar: fabricar con un arma como material (no había materiales).
+- **Probado por Pablo en MuMu el 29/11** (todo fusionado en main ese día): herrería con joyas (#93), misiones de panel sin los paneles rosas (#95), gacha de asistentes con el SUB del equipo (#96), registros de Arena y jefe (#97), stubs (#94, #98), lotes de regalo (#99) y la pantalla de probabilidades. Fabricar con un arma como material (receta 35001) también probado el 29/11, tras darle a la cuenta materiales de todo tipo a 9999 y 50 M de Eris (copia previa en `~/backups/axel-20261129-1508-antes-materiales-29nov.sql.gz`).
 - **Banners del gacha en blanco**: algunos banners de Recruit salen sin imagen (faltan en los recursos del espejo).
 - **5 paneles sin banner** (20021, 21021, 21041, 21051, 21071): ocultos porque su `panel_mission_small_banner_<id>` no está en los catálogos 4.11.6 ni 4.11.2 del cliente. Pablo quiere recuperarlos: buscar los banners en clientes más antiguos o en la comunidad, o hacer uno propio y meterlo en un bundle; después, quitarlos de `PANELS_WITHOUT_BANNER` (`src/api/panel_mission.rs`).
 - **Paneles al ritmo del juego oficial** (decisión de Pablo, 29/11): ahora salen los 97 a la vez; la idea es abrirlos por calendario, como en el original.
