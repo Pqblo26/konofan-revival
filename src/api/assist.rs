@@ -14,13 +14,11 @@ use crate::handler::{IntoHandlerResponse, Unsigned};
 use crate::item::UpdateItemCountBy;
 use crate::blob::IntoRemoteData;
 use crate::user::id::UserId;
-use crate::user::session::Session;
-use crate::AppState;
 use anyhow::Context;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use tracing::info;
 
 /// Assist Medals ("Assist Medal Exchange"), given for copies past the maximum level.
@@ -128,6 +126,23 @@ impl IntoRemoteData for OwnedAssist {
   }
 }
 
+/// Removes an assist at a level from what the client has.
+fn delete_remote(owned: OwnedAssist) -> RemoteData {
+  RemoteData {
+    cmd: RemoteDataCommand::UserParamDelete as i32,
+    uid: None,
+    item_type: RemoteDataItemType::Assist.into(),
+    item_id: owned.details_id(),
+    item_num: 1,
+    uniqid: owned.unique_id() as i32,
+    lv: 0,
+    tag: String::from("-"),
+    member_parameter: None,
+    character_parameter: None,
+    is_trial: None,
+  }
+}
+
 /// The assists the player owns.
 pub async fn load_owned<'a>(executor: impl Into<QueryExecutor<'a>>, user_id: UserId) -> anyhow::Result<Vec<OwnedAssist>> {
   let executor = executor.into();
@@ -179,7 +194,15 @@ pub async fn grant_assist(
         insert into user_assists (user_id, assist_id, level) values ($1, $2, $3)
         on conflict (user_id, assist_id) do update set level = excluded.level, updated_at = now()
       "#, &[&user_id, &assist_id, &owned.level]).await.context("failed to save assist")?;
-      owned.into_remote_data()
+      let mut remote = Vec::new();
+      if let AssistGrant::LevelUp(_) = grant {
+        // UserParamNew adds an entry even when the uniqid is already there, and two entries of
+        // one assist make the next Assist Recruit fail in the client (it builds a dictionary
+        // assist -> level with Add): the previous level goes first
+        remote.push(delete_remote(OwnedAssist { assist_id, level: owned.level - 1 }));
+      }
+      remote.extend(owned.into_remote_data());
+      remote
     }
     AssistGrant::Medals(0) => Vec::new(),
     AssistGrant::Medals(medals) => {
@@ -194,12 +217,11 @@ pub async fn grant_assist(
   Ok((grant, remote))
 }
 
-pub async fn assist_make_notice(state: Arc<AppState>, session: Arc<Session>) -> impl IntoHandlerResponse {
-  let client = state.get_database_client().await?;
-  let mut response = CallResponse::new_success_empty();
-  response.add_remote_data(owned_assists_remote(&client, session.user_id).await?);
-
-  Ok(Unsigned(response))
+/// Opening Team. The assists already came with the login (and every change since with its own
+/// response): sending them again would add a second entry of each in the client, which breaks the
+/// Assist Recruit (see [grant_assist]).
+pub async fn assist_make_notice() -> impl IntoHandlerResponse {
+  Ok(Unsigned(CallResponse::new_success_empty()))
 }
 
 /// The assists the player owns, as remote data. Also sent at login: otherwise a team's assist
