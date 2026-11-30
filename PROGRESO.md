@@ -169,6 +169,8 @@ Fase 3–4 (redirigir el cliente y servidor mínimo). El 2026-11-12 quedó monta
   - Fallo aparte (de antes): 410013 no sale en Recruit aunque el servidor la manda; su único botón es `policy` LIMIT y Axel manda `remain_draw_count` 0 y `upperlimitcount` 0, así que el cliente la da por agotada. Pasa con todos los banners LIMIT.
   - Gacha de asistentes: `gacharate_assist` y `gacha_assist_log` ya funcionan en #96 (nada que añadir aquí).
 
+- **Fabricar y mejorar asistentes** (30/11): nombres y parámetros sacados del cliente (`libil2cpp.so` + `script.json`, resolviendo la GOT). `assist_make_list` da los 22 asistentes de fabricar (`assist.type` 1, sin los de colaboración fechados en 2123, como Ruijerd); `assist_make` (`assist_detail_id`) cobra los materiales y Eris de la fila de `assist` y da el asistente a nivel 1; `assist_make_level_up` (`user_assist_id`) cobra los del siguiente nivel en `assist_details`; `assist_level_up` (`user_assist_id`, `num`) sube `num` niveles a un asistente del Recruit gastando un Assist Upgrade Material (tipo 37: id 4 para 4★, id 3 para el resto) por nivel, como hace el cliente en `GetUseMaterials`. Los materiales se consiguen en el canje de Assist Medals (50081), que ya funcionaba.
+
 ## Qué falta
 
 - **Probado por Pablo en MuMu el 29/11** (todo fusionado en main ese día): herrería con joyas (#93), misiones de panel sin los paneles rosas (#95), gacha de asistentes con el SUB del equipo (#96), registros de Arena y jefe (#97), stubs (#94, #98), lotes de regalo (#99) y la pantalla de probabilidades. Fabricar con un arma como material (receta 35001) también probado el 29/11, tras darle a la cuenta materiales de todo tipo a 9999 y 50 M de Eris (copia previa en `~/backups/axel-20261129-1508-antes-materiales-29nov.sql.gz`).
@@ -216,4 +218,4 @@ Otros stubs vistos en el registro: misiones (`mission_home`; `mission_list` ya e
 2. Probar una tirada en un banner con probabilidades importadas y revisar el log `gacha draw`. En MuMu: Recruit → Rates de un banner (las rarezas deben sumar 100 %) y la ficha de un material → «Where to get» (mazmorra, Fame, Jobs, Arena).
 3. ~~Pasar los banners de `gacha_info()` a la base de datos.~~ Hecho (#64, `gacha.banners`).
 4. Editor de banners y probabilidades.
-5. Asistentes: fabricar (`assist_make_*`) y mejorar con materiales los de tipo 1 (Ruijerd, menas, pergaminos, monstruos), y el canje de Assist Medals. Hace falta el `dump.cs` del PC para saber los nombres de método y los campos.
+5. ~~Asistentes: fabricar y mejorar.~~ Hecho el 30/11: `assist_make`, `assist_make_level_up` y `assist_level_up` (ver «Qué hemos añadido»). Falta que Pablo lo pruebe en MuMu.
