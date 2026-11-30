@@ -637,6 +637,67 @@ pub(crate) fn current_dungeon_id(now: DateTime<Utc>) -> i32 {
   ids[week % ids.len()]
 }
 
+/// Daily challenges of the weekly dungeon (`dungeon.max_limit`, 3), reset at midnight in Japan.
+fn challenge_limit(dungeon_id: i32) -> i32 {
+  get_master_manager()
+    .get_master("dungeon")
+    .iter()
+    .find(|row| int(row, "id") == dungeon_id)
+    .map(|row| int(row, "max_limit"))
+    .filter(|&limit| limit > 0)
+    .unwrap_or(3)
+}
+
+/// Challenges left today for the weekly dungeon.
+pub async fn challenges_left<'a>(executor: impl Into<QueryExecutor<'a>>, user_id: UserId) -> anyhow::Result<i32> {
+  let executor = executor.into();
+  #[rustfmt::skip]
+  let used: i32 = executor.client().query_opt(/* language=postgresql */ r#"
+    select used_count from user_dungeon_challenges
+    where user_id = $1 and play_date = (now() at time zone 'Asia/Tokyo')::date
+  "#, &[&user_id]).await.context("failed to read dungeon challenges")?
+    .map(|row| row.get(0))
+    .unwrap_or(0);
+  Ok((challenge_limit(current_dungeon_id(Utc::now())) - used).max(0))
+}
+
+/// Spends challenges of today; returns what is left.
+async fn spend_challenges<'a>(executor: impl Into<QueryExecutor<'a>>, user_id: UserId, count: i32) -> anyhow::Result<i32> {
+  let executor = executor.into();
+  #[rustfmt::skip]
+  executor.client().execute(/* language=postgresql */ r#"
+    insert into user_dungeon_challenges (user_id, play_date, used_count)
+    values ($1, (now() at time zone 'Asia/Tokyo')::date, $2)
+    on conflict (user_id) do update set
+      used_count = case when user_dungeon_challenges.play_date = (now() at time zone 'Asia/Tokyo')::date
+                        then user_dungeon_challenges.used_count + $2 else $2 end,
+      play_date = (now() at time zone 'Asia/Tokyo')::date
+  "#, &[&user_id, &count]).await.context("failed to spend dungeon challenges")?;
+  challenges_left(executor, user_id).await
+}
+
+/// DungeonChallenge item 1 (the weekly dungeon's challenges) with its new count: delete clamps at
+/// zero and add sets the new amount, as [crate::user::wallet::set_singleton] does.
+pub fn challenges_remote(left: i32) -> Vec<crate::api::RemoteData> {
+  let make = |cmd: crate::api::RemoteDataCommand, item_num: i32| crate::api::RemoteData {
+    cmd: cmd as i32,
+    uid: None,
+    item_type: RemoteDataItemType::DungeonChallenge.into(),
+    item_id: 1,
+    item_num,
+    uniqid: 0,
+    lv: 0,
+    tag: String::from("-"),
+    member_parameter: None,
+    character_parameter: None,
+    is_trial: None,
+  };
+  vec![
+    make(crate::api::RemoteDataCommand::UserParamDelete, i32::MAX),
+    make(crate::api::RemoteDataCommand::UserParamAdd, left),
+  ]
+}
+
 /// 3 benefits of an area, for an area that is only being looked at.
 fn preview_benefits(area: &Value) -> [i32; 3] {
   let mut list = [0; 3];
@@ -1332,10 +1393,24 @@ pub async fn dungeon_area_challenge(
       load_team(&client, session.user_id, Some(&run.members), member_num).await?
     };
     info!(area_id = params.area_id, stage_id = run.stage_id, "dungeon run resumed");
-    return Ok(Unsigned(DungeonAreaChallengeResponse {
+    let response: CallResponse<dyn CallCustom> = CallResponse::new_success(Box::new(DungeonAreaChallengeResponse {
       stage_state: run.stage_state()?,
       party_set: build_party_set(&team, Some(&run), dungeon_trait(&client, session.user_id).await?),
     }));
+    return Ok(Unsigned(response));
+  }
+  // A new run spends one of today's challenges (practice runs are free)
+  let mut remote = Vec::new();
+  if !params.is_practice {
+    if challenges_left(&client, session.user_id).await? <= 0 {
+      warn!(area_id = params.area_id, "no dungeon challenges left today");
+      let response: CallResponse<dyn CallCustom> =
+        CallResponse::new_custom(crate::call::STATUS_ERROR, Box::new(DungeonStatusResponse { area_id: 0 }));
+      return Ok(Unsigned(response));
+    }
+    let left = spend_challenges(&client, session.user_id, 1).await?;
+    info!(left, "dungeon challenge spent");
+    remote.extend(challenges_remote(left));
   }
   let team = load_team(&client, session.user_id, None, member_num).await?;
   let run = DungeonRun {
@@ -1356,10 +1431,12 @@ pub async fn dungeon_area_challenge(
   run.save(&client, session.user_id).await?;
   info!(area_id = params.area_id, stage_id = first_stage, "dungeon run started");
 
-  Ok(Unsigned(DungeonAreaChallengeResponse {
+  let mut response: CallResponse<dyn CallCustom> = CallResponse::new_success(Box::new(DungeonAreaChallengeResponse {
     stage_state: run.stage_state()?,
     party_set: build_party_set(&team, Some(&run), dungeon_trait(&client, session.user_id).await?),
-  }))
+  }));
+  response.remote.extend(remote);
+  Ok(Unsigned(response))
 }
 
 pub async fn dungeon_area_top(
@@ -1803,6 +1880,12 @@ pub async fn dungeon_area_skip(
     warn!(?params, "dungeon area not cleared, cannot skip");
     return Ok(Unsigned(CallResponse::new_success(Box::new(empty()))));
   }
+  // Each skip spends one of today's challenges too
+  let left = challenges_left(&transaction, session.user_id).await?;
+  if left < count {
+    warn!(?params, left, "not enough dungeon challenges to skip");
+    return Ok(Unsigned(CallResponse::new_success(Box::new(empty()))));
+  }
   let tickets = int(area, "skip_ticket") * count;
   let update = UpdateItemCountBy::new(&transaction).await?;
   #[rustfmt::skip]
@@ -1815,7 +1898,7 @@ pub async fn dungeon_area_skip(
     warn!(?params, owned, tickets, "not enough skip tickets for the dungeon");
     return Ok(Unsigned(CallResponse::new_success(Box::new(empty()))));
   }
-  let mut remote = Vec::new();
+  let mut remote = challenges_remote(spend_challenges(&transaction, session.user_id, count).await?);
   if tickets > 0 {
     remote.extend(update.run(session.user_id, (RemoteDataItemType::SkipTicket, 1), -tickets).await?.into_remote_data());
   }
