@@ -305,6 +305,23 @@ fn limit_button(gacha_id: i32) -> Option<(i64, i32)> {
     .map(|row| (field(row, "drawcount").max(1), field(row, "policy_x") as i32))
 }
 
+/// Buttons usable `policy_x` times that are not LIMIT (SELECT, MEMBER_SELECT, RESET): the client
+/// takes a banner with `remain_draw_count` 0 as used up and drops it from Recruit, as happened
+/// with 410436 (SELECT, once) although it had never been drawn.
+fn counted_button(gacha_id: i32) -> Option<(i64, i32)> {
+  let id = gacha_id.to_string();
+  let field = |row: &Value, key: &str| row[key].as_str().and_then(|value| value.parse::<i64>().ok()).unwrap_or(0);
+  get_master_manager()
+    .get_master("gacha_item")
+    .iter()
+    .find(|row| {
+      row["gacha_id"].as_str() == Some(id.as_str())
+        && matches!(row["policy"].as_str(), Some("SELECT" | "MEMBER_SELECT" | "RESET"))
+        && field(row, "policy_x") > 0
+    })
+    .map(|row| (field(row, "drawcount").max(1), field(row, "policy_x") as i32))
+}
+
 /// Presses left on a limited button: its `policy_x` minus the draws the player made on the
 /// banner (one `gacha.user_draws` row per member drawn).
 async fn limit_remaining(
@@ -328,6 +345,10 @@ async fn set_limit(
   user_id: crate::user::id::UserId,
   banner: &mut GachaItem,
 ) -> anyhow::Result<()> {
+  if let Some(button) = counted_button(banner.gacha_id) {
+    banner.remain_draw_count = limit_remaining(client, user_id, banner.gacha_id, button).await?;
+    banner.upperlimitcount = button.1;
+  }
   let Some(button) = limit_button(banner.gacha_id) else { return Ok(()) };
   let remaining = limit_remaining(client, user_id, banner.gacha_id, button).await?;
   banner.remain_draw_count = remaining;
@@ -366,7 +387,8 @@ pub async fn gacha_info(state: Arc<AppState>, session: Arc<Session>) -> impl Int
     banner.random_bonus = crate::api::gacha_bonus::info_random_bonus(&**client, banner.gacha_id).await?;
     set_limit(&client, session.user_id, banner).await?;
     // A spent limited banner gets no notice, so it is hidden as in the original
-    let spent = limit_button(banner.gacha_id).is_some() && banner.remain_draw_count <= 0;
+    let spent = (limit_button(banner.gacha_id).is_some() || counted_button(banner.gacha_id).is_some())
+      && banner.remain_draw_count <= 0;
     if needs_notice(banner.gacha_id) && !spent && banner.gacha_id != 323041 && banner.gacha_id != 410436 {
       notices.push(NotificationData { cmd: 1, kind: 12, key: 19, value: banner.gacha_id, msgkey: String::new(), tag: String::new() });
     }
