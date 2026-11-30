@@ -27,3 +27,4 @@ certs/
 
 # Vídeos de banner recuperados (los escribe scripts/konofan/videos-propios.py --aplicar)
 config/gacha-movies.toml
+__pycache__/
