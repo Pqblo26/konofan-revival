@@ -1408,9 +1408,6 @@ pub async fn dungeon_area_challenge(
         CallResponse::new_custom(crate::call::STATUS_ERROR, Box::new(DungeonStatusResponse { area_id: 0 }));
       return Ok(Unsigned(response));
     }
-    let left = spend_challenges(&client, session.user_id, 1).await?;
-    info!(left, "dungeon challenge spent");
-    remote.extend(challenges_remote(left));
   }
   let team = load_team(&client, session.user_id, None, member_num).await?;
   let run = DungeonRun {
@@ -1429,6 +1426,12 @@ pub async fn dungeon_area_challenge(
     clear_rewards: vec![],
   };
   run.save(&client, session.user_id).await?;
+  // Spent once the run is saved, so a failure before does not lose it
+  if !params.is_practice {
+    let left = spend_challenges(&client, session.user_id, 1).await?;
+    info!(left, "dungeon challenge spent");
+    remote.extend(challenges_remote(left));
+  }
   info!(area_id = params.area_id, stage_id = first_stage, "dungeon run started");
 
   let mut response: CallResponse<dyn CallCustom> = CallResponse::new_success(Box::new(DungeonAreaChallengeResponse {
