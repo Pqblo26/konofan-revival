@@ -293,11 +293,63 @@ async fn listed_banners(client: &tokio_postgres::Client) -> anyhow::Result<Vec<G
   )
 }
 
-pub async fn gacha_info(state: Arc<AppState>) -> impl IntoHandlerResponse {
+/// The "limited" button of a banner (`policy` LIMIT): its draw count and how many times it can be
+/// pressed (`policy_x`). Banners with one never have other buttons in the master.
+fn limit_button(gacha_id: i32) -> Option<(i64, i32)> {
+  let id = gacha_id.to_string();
+  let field = |row: &Value, key: &str| row[key].as_str().and_then(|value| value.parse::<i64>().ok()).unwrap_or(0);
+  get_master_manager()
+    .get_master("gacha_item")
+    .iter()
+    .find(|row| row["gacha_id"].as_str() == Some(id.as_str()) && row["policy"].as_str() == Some("LIMIT"))
+    .map(|row| (field(row, "drawcount").max(1), field(row, "policy_x") as i32))
+}
+
+/// Presses left on a limited button: its `policy_x` minus the draws the player made on the
+/// banner (one `gacha.user_draws` row per member drawn).
+async fn limit_remaining(
+  client: &tokio_postgres::Client,
+  user_id: crate::user::id::UserId,
+  gacha_id: i32,
+  (draw_count, limit): (i64, i32),
+) -> anyhow::Result<i32> {
+  #[rustfmt::skip]
+  let drawn: i64 = client.query_one(/* language=postgresql */ r#"
+    select count(*) from gacha.user_draws where user_id = $1 and gacha_id = $2
+  "#, &[&user_id, &(gacha_id as i64)]).await.context("failed to count gacha draws")?.get(0);
+  Ok((limit - (drawn / draw_count) as i32).max(0))
+}
+
+/// Limited buttons: the client only enables a banner whose LIMIT button comes with `type1` or
+/// `type10` "limit" (`GachainfoGachaResponseDto.LimitGachaEnable`, used by
+/// `GachaScreen.IsGachaEnable`); without it, as Axel sent, those banners (545 buttons) never showed.
+async fn set_limit(
+  client: &tokio_postgres::Client,
+  user_id: crate::user::id::UserId,
+  banner: &mut GachaItem,
+) -> anyhow::Result<()> {
+  let Some(button) = limit_button(banner.gacha_id) else { return Ok(()) };
+  let remaining = limit_remaining(client, user_id, banner.gacha_id, button).await?;
+  banner.remain_draw_count = remaining;
+  banner.upperlimitcount = button.1;
+  if remaining > 0 {
+    if button.0 == 1 {
+      banner.type1 = String::from("limit");
+      banner.val1 = remaining;
+    } else {
+      banner.type10 = String::from("limit");
+      banner.val10 = remaining;
+    }
+  }
+  Ok(())
+}
+
+pub async fn gacha_info(state: Arc<AppState>, session: Arc<Session>) -> impl IntoHandlerResponse {
   let client = state.get_database_client().await?;
   let mut banners = listed_banners(&client).await?;
   for banner in &mut banners {
     banner.random_bonus = crate::api::gacha_bonus::info_random_bonus(&**client, banner.gacha_id).await?;
+    set_limit(&client, session.user_id, banner).await?;
   }
   info!(count = banners.len(), "gacha banners listed");
   let mut response: CallResponse<dyn CallCustom> = CallResponse::new_success(Box::new(GachaInfo { gacha: banners }));
@@ -483,6 +535,17 @@ async fn gacha_impl(
   let button = gacha_button(gacha_id, amount, payment);
   if button.is_none() {
     warn!(gacha_id, ?payment, amount, "no gacha_item row for this button, drawing for free");
+  }
+
+  if let Some(button) = limit_button(gacha_id) {
+    if limit_remaining(&client, session.user_id, gacha_id, button).await.unwrap() <= 0 {
+      warn!(gacha_id, ?payment, amount, "limited gacha button already used up");
+      let response: CallResponse<dyn CallCustom> = CallResponse::new_custom(
+        crate::call::STATUS_QUARTZ_NOT_ENOUGH,
+        Box::new(GachaResult { gacha_id, goods: vec![], bonus_info: None, bonus_step: None }),
+      );
+      return Unsigned(response);
+    }
   }
 
   let pool = load_draw_pool(&client, gacha_id).await.unwrap();
