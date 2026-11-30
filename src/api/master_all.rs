@@ -555,6 +555,33 @@ const GACHA_TOP_MOVIES: &[&str] = &[
   "410653", "410658", "410661", "410662", "410670", "410711", "420078", "500007", "500008",
 ];
 
+/// Videos recovered from other sources and added to our own catalog by
+/// `scripts/konofan/videos-propios.py --aplicar`, which writes `config/gacha-movies.toml`
+/// (`ids = ["500001", ...]`, every GachaTopMovie id of the served catalog). Not in git.
+fn recovered_gacha_movies() -> &'static [String] {
+  static IDS: OnceLock<Vec<String>> = OnceLock::new();
+  IDS.get_or_init(|| {
+    #[derive(Deserialize)]
+    struct GachaMovies {
+      ids: Vec<String>,
+    }
+    let result = config::Config::builder()
+      .add_source(config::File::with_name("config/gacha-movies").required(false))
+      .build()
+      .and_then(|config| config.try_deserialize::<GachaMovies>());
+    match result {
+      Ok(movies) => {
+        info!(count = movies.ids.len(), "loaded recovered gacha movies");
+        movies.ids
+      }
+      Err(error) => {
+        debug!("no config/gacha-movies.toml, only the client's own gacha movies: {}", error);
+        Vec::new()
+      }
+    }
+  })
+}
+
 /// Generic Recruit background prefab (`GachaIntroductionImage/gacha_top_bg_999999.prefab`).
 const GACHA_FALLBACK_BACKGROUND: &str = "gacha_top_bg_999999";
 
@@ -573,7 +600,7 @@ fn replace_missing_gacha_movie(item: &mut serde_json::Map<String, Value>) {
   else {
     return;
   };
-  if GACHA_TOP_MOVIES.contains(&id) {
+  if GACHA_TOP_MOVIES.contains(&id) || recovered_gacha_movies().iter().any(|recovered| recovered == id) {
     return;
   }
   item.insert("movie".to_owned(), Value::String("0".to_owned()));

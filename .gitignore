@@ -24,3 +24,6 @@ logs
 
 # Certificados locales de Konofan (setup-wsl.sh)
 certs/
+
+# Vídeos de banner recuperados (los escribe scripts/konofan/videos-propios.py --aplicar)
+config/gacha-movies.toml

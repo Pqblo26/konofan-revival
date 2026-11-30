@@ -11,8 +11,8 @@ Parte del catálogo de <recursos>/propios si existe (para conservar los paneles)
 original. `paneles-propios.py` parte siempre del original: si se vuelve a ejecutar, hay que ejecutar
 este DESPUÉS. Un id que ya esté en el catálogo no se toca, así que se puede repetir.
 
-Después de aplicarlo, añadir los ids a GACHA_TOP_MOVIES (src/api/master_all.rs) para que el servidor
-deje de mandar el fondo genérico en esos banners.
+Con --aplicar escribe además config/gacha-movies.toml con todos los ids GachaTopMovie del catálogo
+servido: Axel lo lee al arrancar y deja de mandar el fondo genérico en esos banners (reiniciar Axel).
 
 Vídeos (no van en git): <videos>/<id>/gacha_cut_<id>_<n>.usm
 Uso (necesita el venv de paneles-propios.py y estar en su misma carpeta):
@@ -96,12 +96,22 @@ def leer_videos(carpeta):
   return videos
 
 
+def escribir_config(cat, ruta):
+  """config/gacha-movies.toml: los ids GachaTopMovie del catálogo, para Axel."""
+  ids = sorted(m.group(1) for k in cat.indice if (m := re.fullmatch(r"GachaTopMovie(\d+)", k)))
+  texto = "# Generado por scripts/konofan/videos-propios.py: vídeos de banner que hay en el catálogo servido\n"
+  texto += "ids = [" + ", ".join(f'"{i}"' for i in ids) + "]\n"
+  Path(ruta).write_text(texto, encoding="utf-8")
+  print(f"{ruta}: {len(ids)} ids (reiniciar Axel para que los use)")
+
+
 def main():
   ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
   ap.add_argument("--recursos", default=os.environ.get("KONOFAN_RESOURCES", "/srv/konofd"))
   ap.add_argument("--version", default="4.11.6/2025012110", help="carpeta de bundles/ del cliente")
   ap.add_argument("--idioma", default="EN", help="el que tiene catálogo; los demás son enlaces")
   ap.add_argument("--videos", required=True)
+  ap.add_argument("--config", default=str(Path(__file__).resolve().parents[2] / "config" / "gacha-movies.toml"))
   ap.add_argument("--paneles", default=str(Path(__file__).resolve().parent / "paneles-propios.py"))
   donde = ap.add_mutually_exclusive_group(required=True)
   donde.add_argument("--salida", help="carpeta de prueba")
@@ -150,6 +160,8 @@ def main():
     print(f"  {etiqueta}: {len(ficheros)} vídeos")
   if not n_bundles:
     print("Nada que añadir: no se toca el catálogo.")
+    if args.aplicar:
+      escribir_config(cat, args.config)
     return 0
 
   final = destino / "catalog_stable.json"
@@ -164,6 +176,8 @@ def main():
   os.replace(tmp, final)
   os.replace(tmp.with_suffix(".hash"), final.with_suffix(".hash"))
   print(f"{n_bundles} bundles, {total / 1e6:.1f} MB. Catálogo: {final}")
+  if args.aplicar:
+    escribir_config(cat, args.config)
   return 0
 
 
