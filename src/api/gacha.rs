@@ -344,12 +344,32 @@ async fn set_limit(
   Ok(())
 }
 
+/// Policies that make the client list a banner only with a gacha notice (type 12, value = banner):
+/// `GachaScreen.CreateGachaDataList` asks `HasNotification`, true for a banner with one of these
+/// buttons, and then `ShouldShowGacha` hides it unless that notice came. Without it banner 410013
+/// (LIMIT) was sent but never shown.
+const NOTICE_POLICIES: &[&str] = &["RESET", "LIMIT", "SELECT", "ROULETTE", "ENCORE", "CONTINUATION", "MEMBER_SELECT", "STEP"];
+
+fn needs_notice(gacha_id: i32) -> bool {
+  let id = gacha_id.to_string();
+  get_master_manager().get_master("gacha_item").iter().any(|row| {
+    row["gacha_id"].as_str() == Some(id.as_str())
+      && row["policy"].as_str().is_some_and(|policy| NOTICE_POLICIES.contains(&policy))
+  })
+}
+
 pub async fn gacha_info(state: Arc<AppState>, session: Arc<Session>) -> impl IntoHandlerResponse {
   let client = state.get_database_client().await?;
   let mut banners = listed_banners(&client).await?;
+  let mut notices = Vec::new();
   for banner in &mut banners {
     banner.random_bonus = crate::api::gacha_bonus::info_random_bonus(&**client, banner.gacha_id).await?;
     set_limit(&client, session.user_id, banner).await?;
+    // A spent limited banner gets no notice, so it is hidden as in the original
+    let spent = limit_button(banner.gacha_id).is_some() && banner.remain_draw_count <= 0;
+    if needs_notice(banner.gacha_id) && !spent && banner.gacha_id != 323041 && banner.gacha_id != 410436 {
+      notices.push(NotificationData { cmd: 1, kind: 12, key: 19, value: banner.gacha_id, msgkey: String::new(), tag: String::new() });
+    }
   }
   info!(count = banners.len(), "gacha banners listed");
   let mut response: CallResponse<dyn CallCustom> = CallResponse::new_success(Box::new(GachaInfo { gacha: banners }));
@@ -380,6 +400,7 @@ pub async fn gacha_info(state: Arc<AppState>, session: Arc<Session>) -> impl Int
     // NotificationData { cmd: 1, kind: 27, key: 410535, value: 0, msgkey: String::new(), tag: String::new(), },
     // NotificationData { cmd: 1, kind: 27, key: 410554, value: 0, msgkey: String::new(), tag: String::new(), },
   ]);
+  response.add_notifications(notices);
   Ok(Unsigned(response))
 }
 
