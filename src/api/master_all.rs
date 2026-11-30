@@ -238,7 +238,8 @@ async fn patch_master(name: &str, value: &mut Value) {
       if let Some(array) = value.as_array_mut() {
         for item in array {
           let id = item["panel_group_id"].as_str().and_then(|id| id.parse::<i32>().ok()).unwrap_or(0);
-          if crate::api::panel_mission::PANELS_WITHOUT_BANNER.contains(&id) {
+          // Closed panels keep their original dates, so the client does not show them either
+          if !crate::api::panel_mission::is_open_panel(id) {
             continue;
           }
           if let Some(item) = item.as_object_mut() {

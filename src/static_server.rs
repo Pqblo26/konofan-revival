@@ -56,10 +56,17 @@ pub async fn start(state: Arc<AppState>) -> io::Result<()> {
     .route("/versions/{version}", get(get_version))
     .route("/webview/EN/data/json/news.json", get(get_news))
     .route("/news/{file}", get(get_news_detail))
-    .serve_dir_with_fallback(
+    // Own assets first (propios/bundles: catalog with the banners added by
+    // scripts/konofan/paneles-propios.py), then the copy of the game's, then the upstream mirror
+    .nest_service(
       "/bundles",
-      &settings.resources_root.join("bundles/"),
-      settings.upstream_url.as_ref().map(|url| url.join("bundles/").unwrap()),
+      ServeDir::new(settings.resources_root.join("propios/bundles/")).fallback({
+        let local = ServeDir::new(settings.resources_root.join("bundles/"));
+        match settings.upstream_url.as_ref() {
+          Some(url) => tower::util::Either::Left(local.fallback(ServeRemoteResource::new(url.join("bundles/").unwrap()))),
+          None => tower::util::Either::Right(local),
+        }
+      }),
     )
     // Some banners only survive in another language (e.g. the 24041 event's, only in KO): a missing
     // one is looked up in the other languages before the upstream mirror
