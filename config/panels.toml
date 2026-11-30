@@ -1,0 +1,23 @@
+# Misiones de panel abiertas.
+#
+# modo = "eventos" (por defecto): como en el juego original, salen los paneles que había mientras
+#   duraban los eventos de config/events.toml: los del propio evento, los de esas mismas semanas y
+#   los permanentes publicados antes. Al cambiar de evento cambian los paneles, así que avanzan al
+#   ritmo de los eventos en vez de salir los 97 a la vez. Con 24011 + 24041 son 11 paneles.
+# modo = "todos": todos a la vez (lo de antes).
+#
+# Los paneles con fecha 21xx en el maestro (personajes 23051-23058, 23081-23086, 23122-23128,
+# 24022-24027 y los de algunos eventos) no llegaron a salir en la versión global; solo se abren si
+# se ponen en «extra».
+#
+# Tras cambiarlo, reinicia el servidor. Lo ya conseguido en un panel se conserva aunque se cierre.
+modo = "eventos"
+
+# Abiertos siempre, además de los de arriba (ids de master/mission_panel_group.json).
+# Los 5 con banner propio (scripts/konofan/paneles-propios.py), abiertos para verlos. Ojo: menos
+# el 20021 (saludos), piden combates de eventos antiguos (21031, 21051, 21071, 23041) que hoy no se
+# pueden activar; quítalos si prefieres que esperen a su evento. Sin ejecutar ese script salen rosas.
+extra = [20021, 21021, 21041, 21051, 21071]
+
+# Cerrados siempre.
+ocultar = []

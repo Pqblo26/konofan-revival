@@ -215,6 +215,7 @@ async fn patch_master(name: &str, value: &mut Value) {
             if let Some(end_at_value) = item.get_mut("end_at") {
               *end_at_value = Value::String(end_at_str.clone());
             }
+            replace_missing_gacha_movie(item);
           }
         }
       }
@@ -238,7 +239,8 @@ async fn patch_master(name: &str, value: &mut Value) {
       if let Some(array) = value.as_array_mut() {
         for item in array {
           let id = item["panel_group_id"].as_str().and_then(|id| id.parse::<i32>().ok()).unwrap_or(0);
-          if crate::api::panel_mission::PANELS_WITHOUT_BANNER.contains(&id) {
+          // Closed panels keep their original dates, so the client does not show them either
+          if !crate::api::panel_mission::is_open_panel(id) {
             continue;
           }
           if let Some(item) = item.as_object_mut() {
@@ -539,6 +541,81 @@ async fn patch_master(name: &str, value: &mut Value) {
   }
 }
 
+/// Ids of the `GachaTopMovie<id>` videos in the 4.11.6 client's Addressables catalog
+/// (`bundles/4.11.6/2025012110/EN/Android/catalog_stable.json`), all with their bundles mirrored.
+/// The other ~490 of the gacha master were never shipped to this client (nor to JP 5.9.0).
+const GACHA_TOP_MOVIES: &[&str] = &[
+  "000001", "100002", "200021", "322072", "322073", "322081", "323022", "323112", "323121", "324011", "324012",
+  "324013", "324041", "410123", "410211", "410248", "410305", "410317", "410321", "410326", "410364", "410395",
+  "410402", "410403", "410410", "410430", "410433", "410436", "410437", "410441", "410458", "410486", "410490",
+  "410509", "410522", "410531", "410544", "410546", "410548", "410550", "410552", "410561", "410562", "410563",
+  "410565", "410574", "410586", "410589", "410591", "410594", "410603", "410604", "410608", "410609", "410610",
+  "410611", "410612", "410614", "410620", "410621", "410622", "410627", "410632", "410635", "410637", "410638",
+  "410639", "410640", "410642", "410643", "410645", "410646", "410647", "410648", "410649", "410650", "410652",
+  "410653", "410658", "410661", "410662", "410670", "410711", "420078", "500007", "500008",
+];
+
+/// Videos recovered from other sources and added to our own catalog by
+/// `scripts/konofan/videos-propios.py --aplicar`, which writes `config/gacha-movies.toml`
+/// (`ids = ["500001", ...]`, every GachaTopMovie id of the served catalog). Not in git.
+fn recovered_gacha_movies() -> &'static [String] {
+  static IDS: OnceLock<Vec<String>> = OnceLock::new();
+  IDS.get_or_init(|| {
+    #[derive(Deserialize)]
+    struct GachaMovies {
+      ids: Vec<String>,
+    }
+    let result = config::Config::builder()
+      .add_source(config::File::with_name("config/gacha-movies").required(false))
+      .build()
+      .and_then(|config| config.try_deserialize::<GachaMovies>());
+    match result {
+      Ok(movies) => {
+        info!(count = movies.ids.len(), "loaded recovered gacha movies");
+        movies.ids
+      }
+      Err(error) => {
+        debug!("no config/gacha-movies.toml, only the client's own gacha movies: {}", error);
+        Vec::new()
+      }
+    }
+  })
+}
+
+/// Generic Recruit background prefab (`GachaIntroductionImage/gacha_top_bg_999999.prefab`).
+const GACHA_FALLBACK_BACKGROUND: &str = "gacha_top_bg_999999";
+
+/// Recruit showed most banners blank: their `movie` ("GachaTopMovie<id>,gacha_cut_<id>") names a
+/// video missing from the client's catalog, and the client then hides the background and plays
+/// nothing. With `movie` "0" it plays no video and shows the `introduction_image` prefab instead
+/// (`GachaScreen.BackgroundPlayFromSubScreen`), as the step-up banners already do.
+fn replace_missing_gacha_movie(item: &mut serde_json::Map<String, Value>) {
+  let Some(movie) = item.get("movie").and_then(|movie| movie.as_str()) else {
+    return;
+  };
+  let Some(id) = movie
+    .split(',')
+    .next()
+    .and_then(|label| label.strip_prefix("GachaTopMovie"))
+  else {
+    return;
+  };
+  if GACHA_TOP_MOVIES.contains(&id) || recovered_gacha_movies().iter().any(|recovered| recovered == id) {
+    return;
+  }
+  item.insert("movie".to_owned(), Value::String("0".to_owned()));
+  let has_image = item
+    .get("introduction_image")
+    .and_then(|image| image.as_str())
+    .is_some_and(|image| !image.is_empty() && image != "0" && image != "-");
+  if !has_image {
+    item.insert(
+      "introduction_image".to_owned(),
+      Value::String(GACHA_FALLBACK_BACKGROUND.to_owned()),
+    );
+  }
+}
+
 /// IDs from the `banner` master to show in the home screen carousel, see `config/home-banners.toml`.
 fn load_home_banners() -> Vec<i64> {
   #[derive(Deserialize)]
@@ -690,4 +767,55 @@ pub static MASTER_MANAGER: OnceLock<MasterManager> = OnceLock::new();
 
 pub fn get_master_manager() -> &'static MasterManager {
   MASTER_MANAGER.get().expect("master manager not initialized yet")
+}
+
+#[cfg(test)]
+mod tests {
+  use serde_json::{Value, json};
+
+  use super::replace_missing_gacha_movie;
+
+  fn patched(movie: &str, introduction_image: &str) -> (String, String) {
+    let mut item = json!({ "movie": movie, "introduction_image": introduction_image });
+    replace_missing_gacha_movie(item.as_object_mut().unwrap());
+    let field = |key: &str| item[key].as_str().unwrap().to_owned();
+    (field("movie"), field("introduction_image"))
+  }
+
+  #[test]
+  fn missing_movie_falls_back_to_background() {
+    assert_eq!(
+      patched("GachaTopMovie500001,gacha_cut_500001", "0"),
+      ("0".to_owned(), "gacha_top_bg_999999".to_owned())
+    );
+  }
+
+  #[test]
+  fn shipped_movie_is_kept() {
+    assert_eq!(
+      patched("GachaTopMovie500007,gacha_cut_500007", "0"),
+      ("GachaTopMovie500007,gacha_cut_500007".to_owned(), "0".to_owned())
+    );
+  }
+
+  #[test]
+  fn step_up_banner_is_kept() {
+    assert_eq!(patched("0", "step_image"), ("0".to_owned(), "step_image".to_owned()));
+  }
+
+  #[test]
+  fn every_banner_ends_with_a_shipped_movie_or_a_background() {
+    let master: Vec<Value> = serde_json::from_slice(&std::fs::read("master/gacha.json").unwrap()).unwrap();
+    let mut fallbacks = 0;
+    for mut item in master {
+      let item = item.as_object_mut().unwrap();
+      replace_missing_gacha_movie(item);
+      if item["movie"] == "0" {
+        assert_ne!(item["introduction_image"], "0", "{:?}", item["gacha_id"]);
+        fallbacks += 1;
+      }
+    }
+    // 797 banners whose video is missing plus the 29 step-ups that never had one; 121 keep theirs
+    assert_eq!(fallbacks, 826);
+  }
 }
