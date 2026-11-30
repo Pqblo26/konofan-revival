@@ -311,6 +311,33 @@ async fn patch_master(name: &str, value: &mut Value) {
         }
       }
     }
+    // Recruit tab of each banner. The client takes the first row of a banner that is in its period
+    // (`GachaTabMasterResponseDto` lookup) and drops a banner whose rows are all past: that hid
+    // 410013 and every other banner with a tab (banners with no row at all are still listed).
+    // The latest row of each banner is made current.
+    "gacha_tab" => {
+      if let Some(array) = value.as_array_mut() {
+        let mut latest: HashMap<String, (chrono::NaiveDateTime, usize)> = HashMap::new();
+        for (index, item) in array.iter().enumerate() {
+          let gacha_id = item["gacha_id"].as_str().unwrap_or_default().to_owned();
+          let end = item["end_at"]
+            .as_str()
+            .and_then(|end| chrono::NaiveDateTime::parse_from_str(end, "%Y/%m/%d %H:%M").ok())
+            .unwrap_or_default();
+          let entry = latest.entry(gacha_id).or_insert((end, index));
+          if end >= entry.0 {
+            *entry = (end, index);
+          }
+        }
+        for &(_, index) in latest.values() {
+          if let Some(item) = array[index].as_object_mut() {
+            item.insert("start_at".to_owned(), Value::String(start_at_str.clone()));
+            item.insert("end_at".to_owned(), Value::String(end_at_str.clone()));
+          }
+        }
+        info!(banners = latest.len(), "patching gacha_tab");
+      }
+    }
     // Home screen carousel. Every banner expired when the game shut down, so the carousel was empty.
     // Banners listed in config/home-banners.toml are made active (and the rest are left as they are).
     "banner" => {

@@ -149,8 +149,8 @@ pub struct CharacterPieceBoardRelease {
 
 impl CallCustom for CharacterPieceBoardRelease {}
 
-/// Releases board stages. The request has not been seen yet: its body is logged, and the stages
-/// are taken from `stage_ids` (JSON list) or `stage_id`.
+/// Releases a board stage. The client sends `character_id`, `stage_id` and `use_piece_id2_flag`
+/// (taken from its request builder; `stage_ids` as a JSON list is still accepted).
 pub async fn character_piece_board_release(
   state: Arc<AppState>,
   request: ApiRequest,
@@ -164,10 +164,12 @@ pub async fn character_piece_board_release(
     .and_then(|value| serde_json::from_str(value).ok())
     .or_else(|| body.get("stage_id").and_then(|value| value.parse().ok()).map(|id| vec![id]))
     .unwrap_or_default();
-  // Some flag about using generic pieces (IsPieceBoardUsePiece2 in the client)
+  // Pay with the generic pieces (`usable_piece_id2`): the client sends `use_piece_id2_flag` as
+  // 0/1 (an int, see its FormRequestParamBuilder). The old guess looked for "piece2" in the key
+  // name and never matched.
   let generic_only = body
-    .iter()
-    .any(|(key, value)| key.contains("piece2") && value != "0" && value != "false" && !value.is_empty());
+    .get("use_piece_id2_flag")
+    .is_some_and(|value| value != "0" && value != "false" && !value.is_empty());
 
   let empty = || {
     Ok(Unsigned(CallResponse::new_success(Box::new(CharacterPieceBoardRelease {
